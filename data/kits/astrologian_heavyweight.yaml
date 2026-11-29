@@ -46,7 +46,7 @@ skills:
     weave_cost: 1
     target_scope: party
     mitigation_all: 0.10
-    heal_hot_total: 26000
+    heal_hot_total: 42500           # 5 ticks x 100p (i790 conservative, aligned with Sacred Soil)
     lead_time_s: 1.5
     dps_cost: 0.03
 
@@ -70,8 +70,8 @@ skills:
     is_gcd: false
     weave_cost: 1
     target_scope: party
-    shield_value: 20000
-    heal_hot_total: 20000
+    shield_value: 28000
+    heal_hot_total: 32000
     lead_time_s: 2.0
     dps_cost: 0.04
 
@@ -83,7 +83,7 @@ skills:
     is_gcd: false
     weave_cost: 1
     target_scope: party
-    heal_instant: 38000             # Giant Dominance burst heal + damage (0p DPS loss!)
+    heal_instant: 60000             # Giant Dominance 720p burst heal + damage (0p DPS loss!)
     lead_time_s: 2.0
     dps_cost: 0.01
 
@@ -95,7 +95,7 @@ skills:
     is_gcd: true
     weave_cost: 0
     target_scope: party
-    heal_instant: 60000             # Rewinds 50% of raidwide burst damage (0p DPS-neutral vs Fall Malefic!)
+    heal_instant: 95000             # 200p base + 50% raidwide rewind (0p DPS-neutral vs Fall Malefic!)
     direct_potency_loss: 0.0
     lead_time_s: 2.0
     dps_cost: 0.03
@@ -108,8 +108,8 @@ skills:
     is_gcd: false
     weave_cost: 1
     target_scope: party
-    heal_instant: 12000
-    heal_hot_total: 26000
+    heal_instant: 17000             # 200p instant + 5 ticks x 100p HoT
+    heal_hot_total: 42500
     lead_time_s: 1.0
     dps_cost: 0.02
 
@@ -121,7 +121,7 @@ skills:
     is_gcd: false
     weave_cost: 1
     target_scope: party
-    heal_instant: 22000
+    heal_instant: 33500             # 400p Helios-upgraded Horoscope
     lead_time_s: 1.5
     dps_cost: 0.02
 
@@ -133,7 +133,7 @@ skills:
     is_gcd: false
     weave_cost: 1
     target_scope: party
-    heal_instant: 22000
+    heal_instant: 33500             # 400p AoE instant
     lead_time_s: 0.5
     dps_cost: 0.02
 
@@ -146,7 +146,7 @@ skills:
     is_gcd: false
     weave_cost: 1
     target_scope: single_ally
-    heal_instant: 42000
+    heal_instant: 55000             # Up to 900p scaling single-target heal
     lead_time_s: 0.5
     dps_cost: 0.02
 
@@ -159,7 +159,7 @@ skills:
     weave_cost: 1
     target_scope: single_ally
     mitigation_all: 0.10
-    delayed_heal_value: 28000
+    delayed_heal_value: 42500       # 500p expiry heal
     delayed_heal_trigger_ratio: 0.0   # Expiry-only heal at end of 8s Exaltation buff
     lead_time_s: 2.0
     dps_cost: 0.02
@@ -173,8 +173,8 @@ skills:
     is_gcd: false
     weave_cost: 1
     target_scope: single_ally
-    shield_value: 20000
-    heal_instant: 12000
+    shield_value: 33500             # 400p barrier + 200p instant heal
+    heal_instant: 17000
     lead_time_s: 2.0
     dps_cost: 0.02
 
@@ -188,8 +188,8 @@ skills:
     is_gcd: true
     weave_cost: 0
     target_scope: party
-    heal_instant: 15000
-    heal_hot_total: 40000
+    heal_instant: 21000             # 250p instant + 5 ticks x 175p HoT
+    heal_hot_total: 74000
     resource_costs:
       mp: 800
     lead_time_s: 2.0

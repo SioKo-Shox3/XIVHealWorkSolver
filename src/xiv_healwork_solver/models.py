@@ -473,29 +473,31 @@ class PlayerKit(BaseModel):
           override is given, real observed Max HP is used as the authoritative baseline instead of hand estimates.
         """
         kit_copy = self.model_copy(deep=True)
+        orig_heal_ref_ilvl = kit_copy.gear_stats.item_level if kit_copy.gear_stats.item_level is not None else kit_copy.reference_ilvl
         eff_ilvl = ilvl
         if timeline is not None and timeline.ilvl_sync is not None:
-            base_ilvl = eff_ilvl if eff_ilvl is not None else (kit_copy.gear_stats.item_level or kit_copy.reference_ilvl)
+            base_ilvl = eff_ilvl if eff_ilvl is not None else orig_heal_ref_ilvl
             eff_ilvl = min(base_ilvl, timeline.ilvl_sync)
 
-        # Anchor to real FFLogs-observed Max HP when available on the encounter timeline
+        # Anchor Max HP to real FFLogs-observed clear HP when available on the encounter timeline,
+        # while keeping heal_scale anchored to the kit's calibrated `orig_heal_ref_ilvl` (e.g. i790 -> i735 scales heals down!)
+        hp_ref_ilvl = orig_heal_ref_ilvl
         if timeline is not None and max_hp_party is None and timeline.observed_max_hp_party is not None:
             kit_copy.max_hp_party = float(timeline.observed_max_hp_party)
-            if timeline.ilvl_sync is not None and kit_copy.gear_stats.item_level is None:
-                kit_copy.reference_ilvl = timeline.ilvl_sync
+            if timeline.ilvl_sync is not None:
+                hp_ref_ilvl = timeline.ilvl_sync
         if timeline is not None and max_hp_tank is None and timeline.observed_max_hp_tank is not None:
             kit_copy.max_hp_tank = float(timeline.observed_max_hp_tank)
-            if timeline.ilvl_sync is not None and kit_copy.gear_stats.item_level is None:
-                kit_copy.reference_ilvl = timeline.ilvl_sync
+            if timeline.ilvl_sync is not None:
+                hp_ref_ilvl = timeline.ilvl_sync
 
         if eff_ilvl is not None:
             if eff_ilvl < 1 or eff_ilvl > 2000:
                 raise ValueError(f"ilvl must be within [1, 2000], got {eff_ilvl}")
-            # Scale relative to current item_level (if already scaled) or reference_ilvl so repeated calls are idempotent!
-            prev_ilvl = kit_copy.gear_stats.item_level if kit_copy.gear_stats.item_level is not None else kit_copy.reference_ilvl
-            delta_tiers = max(-10.0, min(10.0, (float(eff_ilvl) - float(prev_ilvl)) / 10.0))
-            hp_factor = max(0.5, (1.0 + kit_copy.ilvl_hp_per_10) ** delta_tiers)
-            heal_factor = max(0.5, (1.0 + kit_copy.ilvl_heal_per_10) ** delta_tiers)
+            hp_delta_tiers = max(-10.0, min(10.0, (float(eff_ilvl) - float(hp_ref_ilvl)) / 10.0))
+            heal_delta_tiers = max(-10.0, min(10.0, (float(eff_ilvl) - float(orig_heal_ref_ilvl)) / 10.0))
+            hp_factor = max(0.4, (1.0 + kit_copy.ilvl_hp_per_10) ** hp_delta_tiers)
+            heal_factor = max(0.4, (1.0 + kit_copy.ilvl_heal_per_10) ** heal_delta_tiers)
             kit_copy.gear_stats.item_level = eff_ilvl
             kit_copy.max_hp_party = round(kit_copy.max_hp_party * hp_factor, 0)
             kit_copy.max_hp_tank = round(kit_copy.max_hp_tank * hp_factor, 0)
