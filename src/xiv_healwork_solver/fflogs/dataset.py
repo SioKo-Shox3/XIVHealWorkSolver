@@ -13,6 +13,7 @@ from xiv_healwork_solver.fflogs.extractor import (
     extract_damage_timeline,
     extract_downtime_windows,
     extract_hp_threshold_triggers,
+    extract_observed_min_heal_per_100_potency,
     extract_partner_healing_pulses,
     extract_partner_probabilities,
     extract_player_expert_actions,
@@ -170,6 +171,20 @@ def build_curated_encounter_timeline(
                 timeline.observed_max_hp_party = obs_hp["party"]
             if "tank" in obs_hp:
                 timeline.observed_max_hp_tank = obs_hp["tank"]
+        except Exception:
+            pass
+        try:
+            heals0 = c.get_fight_events(
+                report_code=top.report_code,
+                fight_id=top.fight_id,
+                start_time=float(f0["startTime"]),
+                end_time=float(f0["endTime"]),
+                data_type="Healing",
+                hostility_type="Friendlies",
+            )
+            min_p100 = extract_observed_min_heal_per_100_potency(heals0, abilities0)
+            if min_p100 is not None:
+                timeline.observed_min_heal_per_100_potency = min_p100
         except Exception:
             pass
     # Extract true untargetable phase transitions (downtimes) & full-heal HP trigger mechanics from canonical clear

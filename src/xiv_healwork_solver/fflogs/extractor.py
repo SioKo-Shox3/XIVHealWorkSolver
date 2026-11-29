@@ -581,6 +581,58 @@ def extract_hp_threshold_triggers(
     return triggers, replaced_ids
 
 
+def extract_observed_min_heal_per_100_potency(
+    heal_events: list[dict[str, Any]],
+    abilities_by_id: dict[int, dict[str, Any]],
+) -> float | None:
+    """Extract worst-case non-crit unbuffed heal HP per 100 potency directly from a clear log.
+
+    Strictly filters to non-critical (`hitType == 1`) player-cast heals of known in-game potency
+    (excluding pet skills and HoT ticks with variable buff multipliers) and takes the 5th percentile
+    (p05) so healing-up buffs (Asylum/Illumination/Mantra) and positive roll variance are excluded,
+    guaranteeing survival even under worst-case non-crit -3% heal rolls!
+    """
+    # Player-cast (non-pet) healer actions with fixed known in-game potency
+    known_potency: dict[str, tuple[float, bool]] = {
+        # (potency, expect_tick)
+        "afflatus rapture": (400.0, False),
+        "assize": (400.0, False),
+        "medica iii": (250.0, False),
+        "cure iii": (600.0, False),
+        "indomitability": (400.0, False),
+        "concitation": (200.0, False),
+        "ixochole": (400.0, False),
+        "pneuma": (600.0, False),
+        "lady of crowns": (400.0, False),
+        "celestial opposition": (200.0, False),
+        "helios conjunction": (250.0, False),
+    }
+    samples: list[float] = []
+    for ev in heal_events:
+        if ev.get("type") != "heal":
+            continue
+        # Strictly exclude critical heals (`hitType == 2`)!
+        if int(ev.get("hitType") or 0) != 1:
+            continue
+        ab_name = str(abilities_by_id.get(int(ev.get("abilityGameID") or 0), {}).get("name", "")).lower()
+        spec = known_potency.get(ab_name)
+        if spec is None:
+            continue
+        pot, expect_tick = spec
+        if bool(ev.get("tick")) != expect_tick:
+            continue
+        raw_heal = float(ev.get("amount") or 0.0) + float(ev.get("overheal") or 0.0)
+        if raw_heal <= 1_000.0:
+            continue
+        samples.append(raw_heal / (pot / 100.0))
+
+    if len(samples) < 10:
+        return None
+    samples.sort()
+    p05 = samples[max(0, int(len(samples) * 0.05))]
+    return round(p05, 1)
+
+
 def extract_partner_probabilities(
     timeline: EncounterTimeline,
     fights_cast_streams: list[dict[str, Any]],

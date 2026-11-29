@@ -1,18 +1,20 @@
-# Lv.100 Scholar (学者) skill kit for AAC Heavyweight Savage (fully data-driven & editable)
-# Tune gcd_s, gear_stats.piety, max_hp_party / max_hp_tank, and planned_raise_reserve to match your exact gear!
+# Lv.100 Scholar (学者) — Pure In-Game Potency Definition (patch/iLvl-agnostic!)
+# Actual heal/shield HP is materialized automatically from the encounter clear log's worst-case
+# non-crit (hitType==1) 5th-percentile heal_per_100_potency (with 0.915 pet scaling & explicit guaranteed-crit on Recitation).
 label: "Scholar Lv.100 (2.40s GCD, PIE 800, 1 Raise Reserve)"
 role: healer
 reference_ilvl: 790
+base_heal_per_100_potency: 8000.0   # Fallback non-crit p05 lower bound (overridden by clear log observation)
 gcd_s: 2.40
 base_weave_slots_per_gcd: 1
 burst_interval_s: 120.0
 burst_duration_s: 20.0
 burst_offset_s: 5.0
 burst_weave_slots_per_gcd: 1
-max_hp_party: 204500
-max_hp_tank: 325000
+max_hp_party: 204455
+max_hp_tank: 325090
 tank_raidwide_damage_ratio: 0.62
-pet_auto_heal_per_3s_tick: 11500    # Fairy Embrace (~180p every 3s onto lowest-HP ally)
+pet_auto_heal_potency: 180.0        # Fairy Embrace (180p x 0.915 pet scaling every 3s onto lowest-HP ally)
 filler_gcd_potency: 310.0           # Broil IV expected potency per attack GCD
 burst_dps_multiplier: 1.25          # 2-min Chain Stratagem + party raid-buff multiplier
 
@@ -22,15 +24,15 @@ gear_stats:
   spell_or_skill_speed: 1100
   heal_scale_multiplier: 1.0
   filler_gcd_mp_cost: 400.0        # Broil IV = 400 MP / GCD
-  lucid_dreaming_mp_per_sec: 33.3  # Aetherflow (+2000 MP / 60s = +33.3 MP/s); Lucid modeled explicitly below!
+  lucid_dreaming_mp_per_sec: 33.3  # Aetherflow (+2000 MP / 60s = +33.3 MP/s); Lucid modeled explicitly below
   raise_mp_cost: 2400.0
-  planned_raise_reserve: 1         # Keep >= 2400 MP reserved for emergency Resurrection
+  planned_raise_reserve: 1
 
 prepull_actions:
   - skill_id: deployment_tactics
-    offset_s: -3.0                 # Pre-pull Recitation + Protraction + Adlo -> Deploy (~72k party shield!)
+    offset_s: -3.0                 # Pre-pull Recitation + Protraction + Adlo -> Deploy (~860p guaranteed crit barrier)
     target_channel: party
-    override_shield_value: 72000
+    override_shield_potency: 860.0
     consumes_cooldown: true
 
 resources:
@@ -54,11 +56,11 @@ skills:
     weave_cost: 1
     target_scope: party
     mitigation_all: 0.10
-    heal_hot_total: 42500
+    hot_potency_total: 500         # 100p x 5 ticks
     resource_costs:
       aetherflow: 1
     lead_time_s: 2.0
-    dps_cost: 0.08                 # Minor ED opportunity cost
+    dps_cost: 0.08
 
   - id: expedient
     name: "疾風怒濤の計"
@@ -87,14 +89,15 @@ skills:
   - id: consolation
     name: "セラフ・コンソレイション"
     action_id: 16546
-    cooldown_s: 60.0                # 2 charges per 120s Seraph window (60s/charge reproduces 2 casts/window!)
+    cooldown_s: 60.0                # 2 charges per 120s Seraph window
     max_charges: 2
     duration_s: 30.0
     is_gcd: false
     weave_cost: 1
     target_scope: party
-    shield_value: 21000            # Independent shield (stacks with Concitation/Deployment!)
-    heal_instant: 21000
+    shield_potency: 250             # 250p heal + 250p independent barrier (pet scaling 0.915)
+    heal_potency: 250
+    pet_potency_multiplier: 0.915
     lead_time_s: 2.5
     dps_cost: 0.05
 
@@ -106,7 +109,8 @@ skills:
     is_gcd: false
     weave_cost: 1
     target_scope: party
-    heal_hot_total: 42500
+    hot_potency_total: 560          # 80p x 7 ticks (pet scaling 0.915)
+    pet_potency_multiplier: 0.915
     lead_time_s: 1.0
     dps_cost: 0.03
 
@@ -118,7 +122,8 @@ skills:
     is_gcd: false
     weave_cost: 1
     target_scope: party
-    heal_instant: 24000
+    heal_potency: 320               # 320p pet AoE heal (pet scaling 0.915)
+    pet_potency_multiplier: 0.915
     lead_time_s: 0.5
     dps_cost: 0.03
 
@@ -130,7 +135,7 @@ skills:
     is_gcd: false
     weave_cost: 1
     target_scope: party
-    heal_instant: 33500
+    heal_potency: 400
     resource_costs:
       aetherflow: 1
     lead_time_s: 0.5
@@ -144,7 +149,7 @@ skills:
     is_gcd: false
     weave_cost: 1
     target_scope: single_ally
-    delayed_heal_value: 60000       # Reactive heal triggering at <50% HP or on 45s expiry
+    delayed_heal_potency: 800       # 800p reactive heal at <50% HP or 45s expiry
     delayed_heal_trigger_ratio: 0.50
     resource_costs:
       aetherflow: 1
@@ -159,7 +164,7 @@ skills:
     is_gcd: false
     weave_cost: 1
     target_scope: single_ally
-    shield_value: 32500            # Effective +10% tank MaxHP buffer
+    shield_max_hp_ratio: 0.10       # Exact +10% target Max HP buffer (iLvl-agnostic!)
     lead_time_s: 2.0
     dps_cost: 0.03
 
@@ -171,8 +176,8 @@ skills:
     is_gcd: false
     weave_cost: 1
     target_scope: party
-    heal_hot_total: 60000
-    shield_value: 22000
+    hot_potency_total: 700          # 100p x 7 ticks aura + Accession upgrade value
+    shield_potency: 250
     lead_time_s: 2.0
     dps_cost: 0.06
 
@@ -185,7 +190,8 @@ skills:
     is_gcd: true
     weave_cost: 1
     target_scope: party
-    shield_value: 74000            # Recitation + Adlo -> Deploy huge party barrier (i790 log-calibrated conservative)
+    shield_potency: 540             # Adloquium Galvanize (300p x 1.8 = 540p) x Recitation guaranteed crit (1.50)
+    guaranteed_crit_multiplier: 1.50
     shield_stack_group: gcd_barrier
     resource_costs:
       mp: 1000
@@ -202,9 +208,9 @@ skills:
     is_gcd: true
     weave_cost: 0
     target_scope: party
-    shield_value: 31000
+    shield_potency: 320             # 200p instant + 320p (160%) barrier
     shield_stack_group: gcd_barrier
-    heal_instant: 20500
+    heal_potency: 200
     resource_costs:
       mp: 900
     lead_time_s: 3.0
@@ -218,7 +224,7 @@ skills:
     is_gcd: false
     weave_cost: 1
     target_scope: party
-    mp_regen_per_tick: 550.0       # 7 ticks x 550 MP = 3850 MP
+    mp_regen_per_tick: 550.0
     lead_time_s: 1.0
     dps_cost: 0.01
 

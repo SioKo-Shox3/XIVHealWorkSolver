@@ -4,6 +4,7 @@ duration_s: 1116.52
 ilvl_sync: 735
 observed_max_hp_party: 146272.0
 observed_max_hp_tank: 233199.0
+observed_min_heal_per_100_potency: 5582.4
 events:
 - id: e1_40145_15
   time_s: 15.5

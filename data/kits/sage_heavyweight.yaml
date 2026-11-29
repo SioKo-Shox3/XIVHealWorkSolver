@@ -1,19 +1,20 @@
-# Lv.100 Sage (賢者) skill kit for AAC Heavyweight Savage (fully data-driven & editable)
+# Lv.100 Sage (賢者) — Pure In-Game Potency Definition (patch/iLvl-agnostic!)
 label: "Sage Lv.100 (2.40s GCD, PIE 500, 1 Raise Reserve)"
 role: healer
 reference_ilvl: 790
+base_heal_per_100_potency: 8000.0   # Fallback non-crit p05 lower bound (overridden by clear log observation)
 gcd_s: 2.40
 base_weave_slots_per_gcd: 1
 burst_interval_s: 120.0
 burst_duration_s: 20.0
 burst_offset_s: 5.0
 burst_weave_slots_per_gcd: 1
-max_hp_party: 204500
-max_hp_tank: 325000
+max_hp_party: 204455
+max_hp_tank: 325090
 tank_raidwide_damage_ratio: 0.62
-on_attack_heal_target: mt           # Kardia passive tank heal on every Dosis III!
-on_attack_heal_value: 9500.0
-filler_gcd_potency: 370.0           # Dosis III expected potency per attack GCD
+on_attack_heal_target: mt           # Kardia heals MT on every Dosis III / offensive GCD
+on_attack_heal_potency: 170.0       # Kardia = 170p per attack GCD
+filler_gcd_potency: 370.0           # Dosis III filler potency
 burst_dps_multiplier: 1.25
 
 gear_stats:
@@ -21,16 +22,15 @@ gear_stats:
   determination: 2500
   spell_or_skill_speed: 1100
   heal_scale_multiplier: 1.0
-  filler_gcd_mp_cost: 400.0
-  lucid_dreaming_mp_per_sec: 15.0
+  filler_gcd_mp_cost: 400.0         # Dosis III = 400 MP / GCD
+  lucid_dreaming_mp_per_sec: 15.0   # Addersgall MP grants modeled explicitly below (+700 MP each)
   raise_mp_cost: 2400.0
   planned_raise_reserve: 1
 
 prepull_actions:
   - skill_id: eukrasian_prognosis_ii
-    offset_s: -3.0                  # Pre-pull Eukrasian Prognosis II party shield (0 DPS loss)
+    offset_s: -3.0                  # Pre-pull Eukrasian Prognosis II party barrier (0 DPS loss)
     target_channel: party
-    override_shield_value: 26000
     consumes_cooldown: false
 
 resources:
@@ -55,7 +55,7 @@ skills:
     target_scope: party
     stack_group: kerachole
     mitigation_all: 0.10
-    heal_hot_total: 42500           # 5 ticks x 100p (i790 conservative, aligned with Sacred Soil)
+    hot_potency_total: 500          # 100p x 5 ticks
     resource_costs:
       addersgall: 1
     resource_grants:
@@ -73,8 +73,8 @@ skills:
     weave_cost: 1
     target_scope: party
     mitigation_all: 0.10
-    shield_value: 25500             # 300p barrier + 300p instant heal
-    heal_instant: 25500
+    shield_potency: 300             # 300p barrier + 300p instant heal
+    heal_potency: 300
     lead_time_s: 2.0
     dps_cost: 0.03
 
@@ -86,7 +86,7 @@ skills:
     is_gcd: false
     weave_cost: 1
     target_scope: party
-    shield_value: 68000             # Multi-stack independent party barrier (conservative 4 stacks)
+    shield_potency: 800             # 200p x conservative 4 stacks consumed
     lead_time_s: 2.0
     dps_cost: 0.03
 
@@ -98,7 +98,7 @@ skills:
     is_gcd: false
     weave_cost: 1
     target_scope: party
-    heal_hot_total: 55000           # 5 ticks x 130p + 10% healing boost
+    hot_potency_total: 650          # 130p x 5 ticks
     lead_time_s: 1.5
     dps_cost: 0.02
 
@@ -110,7 +110,7 @@ skills:
     is_gcd: false
     weave_cost: 1
     target_scope: party
-    heal_instant: 33500             # 400p AoE instant
+    heal_potency: 400
     resource_costs:
       addersgall: 1
     resource_grants:
@@ -129,7 +129,7 @@ skills:
     weave_cost: 0
     target_scope: party
     requires_targetable_boss: true
-    heal_instant: 51000             # 370p damage + 600p AoE heal (0p DPS loss!)
+    heal_potency: 600               # 370p damage + 600p AoE heal (0p DPS loss!)
     direct_potency_loss: 0.0
     resource_costs:
       mp: 700
@@ -144,7 +144,7 @@ skills:
     is_gcd: false
     weave_cost: 1
     target_scope: party
-    heal_hot_total: 60000           # Eudaimonia party Kardia (~150p x 6-7 casts)
+    hot_potency_total: 750          # Eudaimonia party Kardia (~150p x conservative 5 casts)
     lead_time_s: 1.5
     dps_cost: 0.03
 
@@ -156,9 +156,9 @@ skills:
     is_gcd: false
     weave_cost: 1
     target_scope: single_ally
-    stack_group: kerachole          # Shares 10% mitigation group with Kerachole (never stacks to 19%)
+    stack_group: kerachole          # Shares 10% mitigation group with Kerachole
     mitigation_all: 0.10
-    heal_instant: 59500             # 700p single-target heal
+    heal_potency: 700
     resource_costs:
       addersgall: 1
     resource_grants:
@@ -174,7 +174,7 @@ skills:
     is_gcd: false
     weave_cost: 1
     target_scope: single_ally
-    shield_value: 76500             # Multi-stack single-target barrier
+    shield_potency: 900             # 300p x conservative 3 stacks consumed
     lead_time_s: 2.0
     dps_cost: 0.03
 
@@ -187,9 +187,9 @@ skills:
     is_gcd: true
     weave_cost: 0
     target_scope: party
-    shield_value: 31000             # 320p barrier (aligned with Concitation) + 100p instant heal
+    shield_potency: 320             # 100p instant + 320p (320%) barrier
     shield_stack_group: gcd_barrier
-    heal_instant: 8500
+    heal_potency: 100
     resource_costs:
       mp: 800
     lead_time_s: 2.5

@@ -174,6 +174,24 @@ class SkillDef(BaseModel):
         description="Reactive/delayed heal that triggers when target HP falls below delayed_heal_trigger_ratio or on buff expiry (e.g. Excogitation, Shadowed Vigil)",
     )
     delayed_heal_trigger_ratio: float = Field(default=0.5, ge=0.0, le=1.0)
+    # Job/patch/iLvl-agnostic in-game potency definitions (preferred over raw HP numbers!).
+    # Materialized automatically from worst-case non-crit heal_per_100_potency (from clear logs or kit baseline).
+    heal_potency: float = Field(default=0.0, ge=0.0, description="In-game instant heal potency (e.g. 400 for Indom/Rapture/Ixochole)")
+    hot_potency_total: float = Field(default=0.0, ge=0.0, description="Total HoT potency across all ticks (e.g. 500 for 5x100p Soil/Kerachole)")
+    shield_potency: float = Field(default=0.0, ge=0.0, description="In-game shield potency (e.g. 320 for Concitation/E.Prognosis II)")
+    delayed_heal_potency: float = Field(default=0.0, ge=0.0, description="In-game delayed/reactive heal potency (e.g. 800 for Excogitation)")
+    pet_potency_multiplier: float = Field(
+        default=1.0,
+        gt=0.0,
+        le=1.5,
+        description="Pet scaling factor relative to player potency (e.g. ~0.915 for Scholar Fairy/Seraph skills)",
+    )
+    guaranteed_crit_multiplier: float = Field(
+        default=1.0,
+        ge=1.0,
+        le=2.0,
+        description="Set >1.0 ONLY for guaranteed-crit skills (e.g. Recitation Deploy ~1.50); normal skills stay 1.0 (non-crit lower bound!)",
+    )
     cleanses_debuff: bool = Field(
         default=False,
         description="True for cleanse skills (e.g. Esuna) that remove one cleansable debuff stack",
@@ -257,6 +275,11 @@ class PrePullAction(BaseModel):
         ge=0.0,
         description="Optional override for combo prep (e.g. Recitation+Protraction+Adlo+Deploy crit shield)",
     )
+    override_shield_potency: float | None = Field(
+        default=None,
+        ge=0.0,
+        description="Optional potency-based shield override (scales automatically with encounter non-crit heal_per_100_potency)",
+    )
     consumes_cooldown: bool = True
     consumes_mp: bool = Field(
         default=False,
@@ -335,10 +358,21 @@ class PlayerKit(BaseModel):
         description="Optional passive heal on filler attack GCD (e.g. Kardia -> MT); pauses during downtime",
     )
     on_attack_heal_value: float = Field(default=0.0, ge=0.0)
+    on_attack_heal_potency: float = Field(default=0.0, ge=0.0, description="In-game potency for on-attack passive heal (e.g. 170 for Kardia)")
     pet_auto_heal_per_3s_tick: float = Field(
         default=0.0,
         ge=0.0,
         description="Automatic pet/fairy single-target heal per 3s tick onto lowest-HP channel (e.g. Eos Embrace)",
+    )
+    pet_auto_heal_potency: float = Field(
+        default=0.0,
+        ge=0.0,
+        description="In-game potency for pet 3s auto-heal (e.g. 180 for Eos Embrace; automatically applies 0.915 pet scaling)",
+    )
+    base_heal_per_100_potency: float = Field(
+        default=8000.0,
+        gt=0.0,
+        description="Worst-case non-crit unbuffed heal HP per 100 potency (overridden automatically by timeline.observed_min_heal_per_100_potency when available)",
     )
     player_aa_interval_s: float = Field(
         default=2.24,
@@ -364,6 +398,29 @@ class PlayerKit(BaseModel):
         description="Countdown prep actions cast before t=0 (e.g. -3s Pre-pull Deploy / Shield / Star)",
     )
     weave_overrides: list[WeaveOverrideWindow] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _materialize_potencies(self) -> "PlayerKit":
+        """Convert potency-defined skills/passives/prepull shields using `base_heal_per_100_potency`."""
+        unit = self.base_heal_per_100_potency / 100.0
+        for sk in self.skills:
+            mult = unit * sk.pet_potency_multiplier * sk.guaranteed_crit_multiplier
+            if sk.heal_potency > 0.0:
+                sk.heal_instant = round(sk.heal_potency * mult, 1)
+            if sk.hot_potency_total > 0.0:
+                sk.heal_hot_total = round(sk.hot_potency_total * mult, 1)
+            if sk.shield_potency > 0.0:
+                sk.shield_value = round(sk.shield_potency * mult, 1)
+            if sk.delayed_heal_potency > 0.0:
+                sk.delayed_heal_value = round(sk.delayed_heal_potency * mult, 1)
+        if self.on_attack_heal_potency > 0.0:
+            self.on_attack_heal_value = round(self.on_attack_heal_potency * unit, 1)
+        if self.pet_auto_heal_potency > 0.0:
+            self.pet_auto_heal_per_3s_tick = round(self.pet_auto_heal_potency * unit * 0.915, 1)
+        for pp in self.prepull_actions:
+            if pp.override_shield_potency is not None and pp.override_shield_potency > 0.0:
+                pp.override_shield_value = round(pp.override_shield_potency * unit, 1)
+        return self
 
     def is_in_burst(self, time_s: float) -> bool:
         """Return True if `time_s` falls inside a party raid-buff burst window."""
@@ -479,9 +536,10 @@ class PlayerKit(BaseModel):
             base_ilvl = eff_ilvl if eff_ilvl is not None else orig_heal_ref_ilvl
             eff_ilvl = min(base_ilvl, timeline.ilvl_sync)
 
-        # Anchor Max HP to real FFLogs-observed clear HP when available on the encounter timeline,
-        # while keeping heal_scale anchored to the kit's calibrated `orig_heal_ref_ilvl` (e.g. i790 -> i735 scales heals down!)
+        # Anchor Max HP & worst-case non-crit heal_per_100_potency directly to real FFLogs clear observations
+        # when available on the encounter timeline (completely independent of any hardcoded patch reference iLvl!)
         hp_ref_ilvl = orig_heal_ref_ilvl
+        heal_ref_ilvl = orig_heal_ref_ilvl
         if timeline is not None and max_hp_party is None and timeline.observed_max_hp_party is not None:
             kit_copy.max_hp_party = float(timeline.observed_max_hp_party)
             if timeline.ilvl_sync is not None:
@@ -490,12 +548,23 @@ class PlayerKit(BaseModel):
             kit_copy.max_hp_tank = float(timeline.observed_max_hp_tank)
             if timeline.ilvl_sync is not None:
                 hp_ref_ilvl = timeline.ilvl_sync
+        if timeline is not None and timeline.observed_min_heal_per_100_potency is not None:
+            has_potency_skills = any(
+                (s.heal_potency > 0 or s.hot_potency_total > 0 or s.shield_potency > 0 or s.delayed_heal_potency > 0)
+                for s in kit_copy.skills
+            )
+            if has_potency_skills:
+                kit_copy.base_heal_per_100_potency = float(timeline.observed_min_heal_per_100_potency)
+                kit_copy.gear_stats.heal_scale_multiplier = 1.0
+                kit_copy._materialize_potencies()
+                if timeline.ilvl_sync is not None:
+                    heal_ref_ilvl = timeline.ilvl_sync
 
         if eff_ilvl is not None:
             if eff_ilvl < 1 or eff_ilvl > 2000:
                 raise ValueError(f"ilvl must be within [1, 2000], got {eff_ilvl}")
             hp_delta_tiers = max(-10.0, min(10.0, (float(eff_ilvl) - float(hp_ref_ilvl)) / 10.0))
-            heal_delta_tiers = max(-10.0, min(10.0, (float(eff_ilvl) - float(orig_heal_ref_ilvl)) / 10.0))
+            heal_delta_tiers = max(-10.0, min(10.0, (float(eff_ilvl) - float(heal_ref_ilvl)) / 10.0))
             hp_factor = max(0.4, (1.0 + kit_copy.ilvl_hp_per_10) ** hp_delta_tiers)
             heal_factor = max(0.4, (1.0 + kit_copy.ilvl_heal_per_10) ** heal_delta_tiers)
             kit_copy.gear_stats.item_level = eff_ilvl
@@ -722,6 +791,11 @@ class EncounterTimeline(BaseModel):
         default=None,
         gt=0.0,
         description="Real lowest tank Max HP observed directly from FFLogs targetResources",
+    )
+    observed_min_heal_per_100_potency: float | None = Field(
+        default=None,
+        gt=0.0,
+        description="Worst-case non-crit (hitType==1) 5th-percentile heal HP per 100 potency observed from clear logs (unbuffed lower bound!)",
     )
     events: list[DamageEvent]
     movement_windows: list[MovementWindow] = Field(default_factory=list)

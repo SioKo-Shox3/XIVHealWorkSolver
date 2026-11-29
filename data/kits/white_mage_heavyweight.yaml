@@ -1,16 +1,18 @@
-# Lv.100 White Mage (白魔道士) skill kit for AAC Heavyweight Savage (fully data-driven & editable)
-# Tune gcd_s, gear_stats.piety, reference_ilvl / max_hp_party to match your exact gear!
+# Lv.100 White Mage (白魔道士) — Pure In-Game Potency Definition (patch/iLvl-agnostic!)
+# Actual heal/shield HP is materialized automatically from the encounter clear log's worst-case
+# non-crit (hitType==1) 5th-percentile heal_per_100_potency so plans survive even worst-case heal low-rolls.
 label: "White Mage Lv.100 (2.40s GCD, PIE 600, 1 Raise Reserve)"
 role: healer
 reference_ilvl: 790
+base_heal_per_100_potency: 8000.0   # Fallback non-crit p05 lower bound (overridden by clear log observation)
 gcd_s: 2.40
 base_weave_slots_per_gcd: 1
 burst_interval_s: 120.0
 burst_duration_s: 20.0
 burst_offset_s: 5.0
 burst_weave_slots_per_gcd: 1
-max_hp_party: 204500
-max_hp_tank: 325000
+max_hp_party: 204455
+max_hp_tank: 325090
 tank_raidwide_damage_ratio: 0.62
 filler_gcd_potency: 340.0           # Glare III expected potency per attack GCD
 burst_dps_multiplier: 1.25          # 2-min party raid-buff multiplier
@@ -21,7 +23,7 @@ gear_stats:
   spell_or_skill_speed: 1100
   heal_scale_multiplier: 1.0
   filler_gcd_mp_cost: 400.0         # Glare III = 400 MP / GCD
-  lucid_dreaming_mp_per_sec: 25.0   # Thin Air (~1500 MP / 60s = 25 MP/s) offset; Lucid & Assize also modeled explicitly
+  lucid_dreaming_mp_per_sec: 25.0   # Thin Air (~1500 MP / 60s = 25 MP/s); Lucid & Assize modeled explicitly
   raise_mp_cost: 2400.0
   planned_raise_reserve: 1
 
@@ -39,8 +41,8 @@ resources:
   - name: lily
     initial: 0
     maximum: 3
-    regen_per_sec: 0.05             # 1 Healing Lily every 20s (= 0.05/s); feeds Afflatus Misery (nearly DPS-neutral!)
-    dps_potency_per_unit: 0.0       # 3 Lilies + 1 Misery (1320p) vs 4 Glare III (1360p); burst-aligned Misery is DPS-neutral/positive!
+    regen_per_sec: 0.05             # 1 Healing Lily every 20s (= 0.05/s); feeds Afflatus Misery
+    dps_potency_per_unit: 0.0
 
 skills:
   - id: temperance
@@ -63,8 +65,8 @@ skills:
     is_gcd: false
     weave_cost: 1
     target_scope: party
-    shield_value: 30000             # Independent oGCD party barrier + Divine Aura HoT (i790 log-calibrated conservative)
-    heal_hot_total: 80000
+    shield_potency: 400             # 400p independent oGCD barrier + Divine Aura (200p x 5 ticks)
+    hot_potency_total: 1000
     lead_time_s: 2.0
     dps_cost: 0.03
 
@@ -76,7 +78,7 @@ skills:
     is_gcd: false
     weave_cost: 1
     target_scope: party
-    heal_hot_total: 175000          # 5 stacks triggered across multi-hit / raidwide sequence (i790 log-calibrated conservative)
+    hot_potency_total: 2000         # 400p x 5 stacks across raidwide / multi-hit sequence
     lead_time_s: 2.0
     dps_cost: 0.04
 
@@ -88,7 +90,7 @@ skills:
     is_gcd: false
     weave_cost: 1
     target_scope: party
-    heal_hot_total: 74000           # 8 ticks + 10% healing received aura (i790 log-calibrated conservative)
+    hot_potency_total: 800          # 100p x 8 ticks
     lead_time_s: 1.5
     dps_cost: 0.03
 
@@ -100,11 +102,11 @@ skills:
     is_gcd: false
     weave_cost: 1
     target_scope: party
-    heal_instant: 32000
+    heal_potency: 400
     resource_grants:
       mp: 500
     lead_time_s: 0.5
-    dps_cost: 0.01                  # Core DPS + MP oGCD (used on cooldown!)
+    dps_cost: 0.01
 
   - id: plenary_indulgence
     name: "インドゥルゲンティア"
@@ -114,8 +116,7 @@ skills:
     is_gcd: false
     weave_cost: 1
     target_scope: party
-    mitigation_all: 0.0             # Adds Confession 200p bonus to AoE heals
-    heal_instant: 18500
+    heal_potency: 200               # Confession 200p AoE bonus
     lead_time_s: 1.0
     dps_cost: 0.02
 
@@ -127,10 +128,10 @@ skills:
     is_gcd: true
     weave_cost: 0
     target_scope: party
-    heal_instant: 37000
+    heal_potency: 400
     resource_costs:
       lily: 1
-    direct_potency_loss: 10.0       # Feeds Blood Lily -> Afflatus Misery (nearly 0p outside burst!)
+    direct_potency_loss: 10.0       # Feeds Blood Lily -> Afflatus Misery
     lead_time_s: 0.5
     dps_cost: 0.05
 
@@ -142,10 +143,10 @@ skills:
     is_gcd: true
     weave_cost: 0
     target_scope: single_ally
-    heal_instant: 60000
+    heal_potency: 800
     resource_costs:
       lily: 1
-    direct_potency_loss: 10.0       # Feeds Blood Lily -> Afflatus Misery
+    direct_potency_loss: 10.0
     lead_time_s: 0.5
     dps_cost: 0.06
 
@@ -158,7 +159,7 @@ skills:
     is_gcd: false
     weave_cost: 1
     target_scope: single_ally
-    shield_value: 26000
+    shield_potency: 500
     lead_time_s: 2.0
     dps_cost: 0.02
 
@@ -183,7 +184,7 @@ skills:
     is_gcd: false
     weave_cost: 1
     target_scope: single_ally
-    heal_instant: 55000
+    heal_potency: 700
     lead_time_s: 0.5
     dps_cost: 0.02
 
@@ -209,8 +210,8 @@ skills:
     is_gcd: true
     weave_cost: 0
     target_scope: party
-    heal_instant: 20000
-    heal_hot_total: 74000
+    heal_potency: 250               # 250p instant + 175p x 5 ticks HoT
+    hot_potency_total: 875
     resource_costs:
       mp: 1000
     lead_time_s: 2.5
@@ -226,7 +227,7 @@ skills:
     is_gcd: true
     weave_cost: 0
     target_scope: party
-    heal_instant: 55500
+    heal_potency: 600
     resource_costs:
       mp: 1500
     lead_time_s: 2.5

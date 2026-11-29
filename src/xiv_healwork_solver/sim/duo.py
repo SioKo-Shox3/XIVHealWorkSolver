@@ -748,8 +748,10 @@ def build_priority_anchor_seed(
     if not party_evs:
         return [], [], []
 
+    hp1_times = [e.time_s for e in timeline.events if e.target_scope == "party" and e.mechanic_effect == "set_hp_to_1"]
+
     # Score every party hit by post-non-healer effective damage + 10s & 30s sustained burst load
-    # (catches Ultimate final heal-check gauntlets like 1059-1089s 8-hit Forsaken totaling 2.38M!)
+    # (catches Ultimate final heal-check gauntlets like 1059-1089s 8-hit Forsaken and post-HP1 raidwides!)
     scored: list[tuple[float, float, float, Any]] = []
     for e in party_evs:
         rem = 1.0
@@ -766,6 +768,9 @@ def build_priority_anchor_seed(
             for x in party_evs
             if 0.0 <= x.time_s - e.time_s <= 10.0
         )
+        # A raidwide arriving within 15s of a party HP-to-1 mechanic needs heavy burst recovery (not extra mit stealing)!
+        if any(0.0 < (e.time_s - ht) <= 15.0 for ht in hp1_times):
+            burst_10s += max_hp * 1.4
         burst_25s = sum(
             x.raw_damage * damage_roll
             for x in party_evs
@@ -1425,8 +1430,13 @@ def solve_duo_healwork(
     tank_empirical_heal_retain_ratio: float = 0.55,
 ) -> tuple[OptimizationPlan, OptimizationPlan, DuoStressReport, EncounterTimeline, dict[str, int]]:
     """Mode B entry point: jointly solve & certify a unified H1 + H2 healwork sheet."""
-    # Enforce encounter iLvl sync cap & real FFLogs-observed Max HP when present on the timeline
-    if timeline.ilvl_sync is not None or timeline.observed_max_hp_party is not None or timeline.observed_max_hp_tank is not None:
+    # Enforce encounter iLvl sync cap, real FFLogs clear Max HP, and worst-case non-crit heal rate when present
+    if (
+        timeline.ilvl_sync is not None
+        or timeline.observed_max_hp_party is not None
+        or timeline.observed_max_hp_tank is not None
+        or timeline.observed_min_heal_per_100_potency is not None
+    ):
         kit_h1 = kit_h1.with_gear_overrides(timeline=timeline)
         kit_h2 = kit_h2.with_gear_overrides(timeline=timeline)
     duo_tl = (
