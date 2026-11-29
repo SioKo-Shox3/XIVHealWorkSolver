@@ -245,6 +245,8 @@ def _skill_helps_channel(sk: SkillDef, channel: str, kit: PlayerKit) -> tuple[bo
         or sk.heal_full_hp
         or sk.heal_hot_total > 0
         or sk.delayed_heal_value > 0
+        or sk.healing_received_bonus > 0
+        or sk.healing_magic_bonus > 0
     )
     if not has_def:
         return False, "party"

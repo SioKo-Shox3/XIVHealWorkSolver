@@ -73,6 +73,8 @@ skills:
     target_scope: party
     shield_potency: 350
     hot_potency_total: 400
+    healing_magic_bonus: 0.20       # +20% self healing magic potency (Helios Conjunction etc.)
+    healing_magic_bonus_scope: self
     lead_time_s: 2.0
     dps_cost: 0.04
 
@@ -94,6 +96,7 @@ skills:
     cooldown_s: 180.0
     duration_s: 15.0
     is_gcd: true
+    is_healing_magic: false         # Conservative: do not multiply the 50% damage-rewind portion
     weave_cost: 0
     target_scope: party
     heal_potency: 1000              # 200p base + conservative 50% raidwide rewind (0p DPS-neutral!)

@@ -83,6 +83,8 @@ skills:
     weave_cost: 1
     target_scope: party
     mitigation_magical: 0.05
+    healing_magic_bonus: 0.10       # +10% party-wide healing magic potency (boosts BOTH H1 & H2 spells)
+    healing_magic_bonus_scope: party
     lead_time_s: 2.5
     dps_cost: 0.03
 
@@ -165,6 +167,7 @@ skills:
     weave_cost: 1
     target_scope: single_ally
     shield_max_hp_ratio: 0.10       # Exact +10% target Max HP buffer (iLvl-agnostic!)
+    healing_received_bonus: 0.20    # +20% HP recovery via ALL healing actions & shields on target
     lead_time_s: 2.0
     dps_cost: 0.03
 

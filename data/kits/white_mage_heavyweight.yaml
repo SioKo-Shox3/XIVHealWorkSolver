@@ -54,6 +54,8 @@ skills:
     weave_cost: 1
     target_scope: party
     mitigation_all: 0.10
+    healing_magic_bonus: 0.20       # +20% self healing magic potency (Rapture/Solace/Medica III/Cure III)
+    healing_magic_bonus_scope: self
     lead_time_s: 2.0
     dps_cost: 0.03
 
@@ -91,6 +93,7 @@ skills:
     weave_cost: 1
     target_scope: party
     hot_potency_total: 800          # 100p x 8 ticks
+    healing_received_bonus: 0.10    # +10% HP recovery via ALL healing actions & shields on party
     lead_time_s: 1.5
     dps_cost: 0.03
 

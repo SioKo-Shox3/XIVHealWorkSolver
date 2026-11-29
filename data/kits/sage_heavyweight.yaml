@@ -99,6 +99,7 @@ skills:
     weave_cost: 1
     target_scope: party
     hot_potency_total: 650          # 130p x 5 ticks
+    healing_received_bonus: 0.10    # +10% HP recovery via ALL healing actions & shields on party
     lead_time_s: 1.5
     dps_cost: 0.02
 
@@ -145,8 +146,22 @@ skills:
     weave_cost: 1
     target_scope: party
     hot_potency_total: 750          # Eudaimonia party Kardia (~150p x conservative 5 casts)
+    healing_magic_bonus: 0.20       # +20% self healing magic potency (Pneuma / Eukrasian Prognosis II)
+    healing_magic_bonus_scope: self
     lead_time_s: 1.5
     dps_cost: 0.03
+
+  - id: krasis
+    name: "クラーシス"
+    action_id: 24317
+    cooldown_s: 60.0
+    duration_s: 10.0
+    is_gcd: false
+    weave_cost: 1
+    target_scope: single_ally
+    healing_received_bonus: 0.20    # +20% HP recovery via ALL healing actions & shields on target
+    lead_time_s: 2.0
+    dps_cost: 0.02
 
   - id: taurochole
     name: "タウロコレ"

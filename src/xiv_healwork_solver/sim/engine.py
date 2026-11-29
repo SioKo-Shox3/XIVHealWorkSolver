@@ -72,6 +72,9 @@ class _ActiveBuff:
     delayed_heal: float = 0.0
     delayed_trigger_ratio: float = 0.5
     delayed_triggered: bool = False
+    healing_received_bonus: float = 0.0
+    healing_magic_bonus: float = 0.0
+    healing_magic_bonus_scope: str = "self"  # "self" | "party"
     owner: str = "h1"  # "h1" | "h2" | "partner"
 
 
@@ -330,6 +333,8 @@ class CombatEngine:
                     or sk.mitigation_physical > 0
                     or sk.mitigation_magical > 0
                     or hot_per_tick > 0
+                    or sk.healing_received_bonus > 0
+                    or sk.healing_magic_bonus > 0
                 ):
                     self.active_buffs.append(
                         _ActiveBuff(
@@ -341,6 +346,9 @@ class CombatEngine:
                             mit_phys=sk.mitigation_physical,
                             mit_mag=sk.mitigation_magical,
                             hot_per_tick=hot_per_tick,
+                            healing_received_bonus=sk.healing_received_bonus,
+                            healing_magic_bonus=sk.healing_magic_bonus,
+                            healing_magic_bonus_scope=sk.healing_magic_bonus_scope,
                         )
                     )
         self._queue = []
@@ -499,6 +507,8 @@ class CombatEngine:
                     is_player_heal=(b.owner != "partner" and not b.skill_id.startswith("partner_")),
                     single_channel_only=(b.target_channel != "party"),
                     heal_owner=b.owner,
+                    apply_healing_received=True,
+                    exclude_skill_id=b.skill_id,
                 )
         self.active_buffs = kept_buffs
         self.active_dots = [d for d in self.active_dots if d.ticks_remaining > 0 and d.expires_at >= self.t - EPS]
@@ -547,18 +557,27 @@ class CombatEngine:
         is_player_heal: bool = False,
         single_channel_only: bool = False,
         heal_owner: str | None = None,
+        apply_healing_received: bool = False,
+        exclude_skill_id: str | None = None,
     ) -> float:
         if amount <= 0.0:
             return 0.0
         targets = (channel,) if single_channel_only else (("party", "mt", "st") if channel == "party" else (channel,))
         eff = 0.0
-        raw_total = amount * len(targets)
+        raw_total = 0.0
         crossed_channels: list[str] = []
-        # Pass 1: apply healing to ALL target channels first so a party heal heals tanks BEFORE any blast fires!
+        # Pass 1: apply healing (with per-channel healing-received buffs) to ALL target channels first
+        # so a party heal heals tanks BEFORE any full-HP threshold trigger blast fires!
         for ch in targets:
+            ch_amt = (
+                amount * self._healing_received_mult(ch, exclude_skill_id=exclude_skill_id)
+                if apply_healing_received
+                else amount
+            )
+            raw_total += ch_amt
             before = self.hp[ch]
             before_ratio = before / self.max_hp[ch]
-            self.hp[ch] = min(self.max_hp[ch], before + amount)
+            self.hp[ch] = min(self.max_hp[ch], before + ch_amt)
             eff += self.hp[ch] - before
             after_ratio = self.hp[ch] / self.max_hp[ch]
             # Reaching 100% HP clears Full-Heal Doom debuffs on this channel!
@@ -741,9 +760,10 @@ class CombatEngine:
                 and (self.hp[channel] / self.max_hp[channel]) < b.delayed_trigger_ratio
             ):
                 b.delayed_triggered = True
+                recv_mult = self._healing_received_mult(channel, exclude_skill_id=b.skill_id)
                 self._apply_heal(
                     channel,
-                    b.delayed_heal,
+                    b.delayed_heal * recv_mult,
                     is_player_heal=(b.owner != "partner" and not b.skill_id.startswith("partner_")),
                     single_channel_only=True,
                     heal_owner=b.owner,
@@ -923,7 +943,7 @@ class CombatEngine:
                     if b.expires_at >= self.t - EPS and b.mp_per_tick > 0 and b.owner == "h1"
                 )
                 self.resources["mp"] = min(mp_max, self.resources["mp"] + self.base_mp_per_3s_tick + extra_mp)
-            # Active HoT ticks
+            # Active HoT ticks (healing-received buffs like Asylum/Physis II/Protraction apply dynamically per tick!)
             for b in self.active_buffs:
                 if b.expires_at >= self.t - EPS and b.hot_per_tick > 0:
                     oh = self._apply_heal(
@@ -931,6 +951,8 @@ class CombatEngine:
                         b.hot_per_tick,
                         is_player_heal=(b.owner != "partner" and not b.skill_id.startswith("partner_")),
                         heal_owner=b.owner,
+                        apply_healing_received=True,
+                        exclude_skill_id=b.skill_id,
                     )
                     if b.owner == "h1" and not b.skill_id.startswith("partner_"):
                         self._step_reward_accum -= oh * 0.02
@@ -938,9 +960,10 @@ class CombatEngine:
             if self.kit.pet_auto_heal_per_3s_tick > 0:
                 lowest_ch = min(("mt", "st", "party"), key=lambda c: self.hp[c] / self.max_hp[c])
                 if self.hp[lowest_ch] < self.max_hp[lowest_ch] - 1.0:
+                    recv_mult = self._healing_received_mult(lowest_ch)
                     self._apply_heal(
                         lowest_ch,
-                        self.kit.pet_auto_heal_per_3s_tick * self.heal_scale,
+                        self.kit.pet_auto_heal_per_3s_tick * self.heal_scale * recv_mult,
                         is_player_heal=True,
                         single_channel_only=True,
                         heal_owner="h1",
@@ -1090,6 +1113,40 @@ class CombatEngine:
                 max_p = max(max_p, mw.cast_interrupt_prob)
         return max_p
 
+    def _healing_received_mult(self, channel: str, *, exclude_skill_id: str | None = None) -> float:
+        """Multiplicative healing-received bonus on `channel` (e.g. Asylum +10%, Physis II +10%, Protraction/Krasis +20%)."""
+        mult = 1.0
+        seen: set[str] = set()
+        for b in self.active_buffs:
+            if b.expires_at < self.t - EPS or b.healing_received_bonus <= 0.0:
+                continue
+            if exclude_skill_id is not None and b.skill_id == exclude_skill_id:
+                continue
+            if b.target_channel not in ("party", channel):
+                continue
+            key = b.stack_group or b.skill_id
+            if key in seen:
+                continue
+            seen.add(key)
+            mult *= (1.0 + b.healing_received_bonus)
+        return mult
+
+    def _healing_magic_mult(self, owner: str) -> float:
+        """Multiplicative healing-magic potency bonus for `owner` (e.g. Temperance/Neutral/Philosophia +20% self, Fey Illumination +10% party)."""
+        mult = 1.0
+        seen: set[str] = set()
+        for b in self.active_buffs:
+            if b.expires_at < self.t - EPS or b.healing_magic_bonus <= 0.0:
+                continue
+            if b.healing_magic_bonus_scope != "party" and b.owner != owner:
+                continue
+            key = b.stack_group or f"{b.owner}:{b.skill_id}"
+            if key in seen:
+                continue
+            seen.add(key)
+            mult *= (1.0 + b.healing_magic_bonus)
+        return mult
+
     def _apply_skill_effects(
         self,
         sk: SkillDef,
@@ -1099,9 +1156,12 @@ class CombatEngine:
         heal_scale_override: float | None = None,
     ) -> None:
         h_scale = self.heal_scale if heal_scale_override is None else heal_scale_override
+        is_magic = sk.is_healing_magic if sk.is_healing_magic is not None else sk.is_gcd
+        magic_mult = self._healing_magic_mult(owner) if is_magic else 1.0
         hot_ticks = max(1, int(round(sk.duration_s / 3.0))) if sk.duration_s >= 3.0 else 1
-        hot_per_tick = (sk.heal_hot_total * h_scale) / hot_ticks if sk.heal_hot_total > 0 else 0.0
-        delayed_heal = sk.delayed_heal_value * h_scale if sk.delayed_heal_value > 0 else 0.0
+        # Snapshot caster healing-magic bonus into HoT ticks (healing-received bonus applies dynamically per tick!)
+        hot_per_tick = (sk.heal_hot_total * h_scale * magic_mult) / hot_ticks if sk.heal_hot_total > 0 else 0.0
+        delayed_heal = sk.delayed_heal_value * h_scale * magic_mult if sk.delayed_heal_value > 0 else 0.0
         if sk.duration_s > 0 and (
             sk.mitigation_all > 0
             or sk.mitigation_physical > 0
@@ -1109,6 +1169,8 @@ class CombatEngine:
             or hot_per_tick > 0
             or sk.mp_regen_per_tick > 0
             or delayed_heal > 0
+            or sk.healing_received_bonus > 0
+            or sk.healing_magic_bonus > 0
         ):
             self.active_buffs.append(
                 _ActiveBuff(
@@ -1123,11 +1185,14 @@ class CombatEngine:
                     mp_per_tick=sk.mp_regen_per_tick,
                     delayed_heal=delayed_heal,
                     delayed_trigger_ratio=sk.delayed_heal_trigger_ratio,
+                    healing_received_bonus=sk.healing_received_bonus,
+                    healing_magic_bonus=sk.healing_magic_bonus,
+                    healing_magic_bonus_scope=sk.healing_magic_bonus_scope,
                     owner=owner,
                 )
             )
         if sk.shield_max_hp_ratio > 0:
-            # % Max HP shields (e.g. TBN = 25% Max HP) scale with target Max HP, NOT heal_scale!
+            # % Max HP shields (e.g. TBN = 25% Max HP, Protraction = +10% Max HP) scale with target Max HP!
             targets = ("party", "mt", "st") if channel == "party" else (channel,)
             for ch in targets:
                 self._add_shield(
@@ -1139,22 +1204,38 @@ class CombatEngine:
                     single_channel_only=True,
                 )
         elif sk.shield_value > 0:
-            self._add_shield(
-                channel,
-                sk.shield_value * h_scale,
-                sk.effective_shield_duration(),
-                sk.id,
-                sk.shield_stack_group,
-            )
-        if sk.heal_full_hp:
-            # Restores target(s) to 100% Max HP (e.g. Benediction on a 280k+ Tank from 1 HP)
             targets = ("party", "mt", "st") if channel == "party" else (channel,)
             for ch in targets:
-                self._apply_heal(ch, self.max_hp[ch], is_player_heal=True, single_channel_only=True, heal_owner=owner)
+                recv_mult = self._healing_received_mult(ch, exclude_skill_id=sk.id)
+                self._add_shield(
+                    ch,
+                    sk.shield_value * h_scale * magic_mult * recv_mult,
+                    sk.effective_shield_duration(),
+                    sk.id,
+                    sk.shield_stack_group,
+                    single_channel_only=True,
+                )
+        if sk.heal_full_hp:
+            # Restores target(s) to 100% Max HP (e.g. Benediction on a 325k Tank from 1 HP)
+            self._apply_heal(
+                channel,
+                max(self.max_hp.values()) if channel == "party" else self.max_hp[channel],
+                is_player_heal=True,
+                single_channel_only=(channel != "party"),
+                heal_owner=owner,
+            )
         elif sk.heal_instant > 0:
-            overheal = self._apply_heal(channel, sk.heal_instant * h_scale, is_player_heal=True, heal_owner=owner)
+            oh = self._apply_heal(
+                channel,
+                sk.heal_instant * h_scale * magic_mult,
+                is_player_heal=True,
+                single_channel_only=(channel != "party"),
+                heal_owner=owner,
+                apply_healing_received=True,
+                exclude_skill_id=sk.id,
+            )
             if owner == "h1":
-                self._step_reward_accum -= overheal * (0.15 if sk.is_gcd else 0.06)
+                self._step_reward_accum -= oh * (0.15 if sk.is_gcd else 0.06)
         if sk.cleanses_debuff:
             if self._apply_cleanse(channel):
                 if owner == "h1":
@@ -1221,9 +1302,10 @@ class CombatEngine:
                 self.stats["mp_min"] = min(self.stats["mp_min"], self.resources["mp"])
             # Attack-triggered heals (e.g. Kardia) & gauges (e.g. Oath) fire ONLY on boss attack!
             if self.kit.on_attack_heal_target != "none" and self.kit.on_attack_heal_value > 0:
+                recv_mult = self._healing_received_mult(self.kit.on_attack_heal_target)
                 self._apply_heal(
                     self.kit.on_attack_heal_target,
-                    self.kit.on_attack_heal_value * self.heal_scale,
+                    self.kit.on_attack_heal_value * self.heal_scale * recv_mult,
                     is_player_heal=True,
                     single_channel_only=True,
                     heal_owner="h1",

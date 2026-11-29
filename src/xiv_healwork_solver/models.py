@@ -192,6 +192,26 @@ class SkillDef(BaseModel):
         le=2.0,
         description="Set >1.0 ONLY for guaranteed-crit skills (e.g. Recitation Deploy ~1.50); normal skills stay 1.0 (non-crit lower bound!)",
     )
+    healing_received_bonus: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=1.0,
+        description="Target healing-received buff applied for duration_s (e.g. Asylum +0.10, Physis II +0.10, Protraction/Krasis +0.20; boosts spells & abilities)",
+    )
+    healing_magic_bonus: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=1.0,
+        description="Healing-magic potency buff applied for duration_s (e.g. Temperance/Neutral Sect/Philosophia +0.20 self, Fey Illumination +0.10 party)",
+    )
+    healing_magic_bonus_scope: Literal["self", "party"] = Field(
+        default="self",
+        description="Whether healing_magic_bonus applies only to the caster ('self') or to all healers in party ('party', e.g. Fey Illumination)",
+    )
+    is_healing_magic: bool | None = Field(
+        default=None,
+        description="True for healing spells affected by healing_magic_bonus; None defaults to is_gcd",
+    )
     cleanses_debuff: bool = Field(
         default=False,
         description="True for cleanse skills (e.g. Esuna) that remove one cleansable debuff stack",

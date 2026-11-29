@@ -1544,6 +1544,72 @@ def test_mode_a_partner_sheet_import_and_mode_b_duo_cooptimization(tmp_path):
     assert len(my_plan.actions) >= 1
 
 
+def test_healing_received_and_healing_magic_buff_physics():
+    """Verify FF14 exact healing-received (all actions) vs healing-magic (spells only, self vs party) buff stacking."""
+    from pathlib import Path
+    from xiv_healwork_solver.sim.duo import DualHealerEngine
+
+    repo_root = Path(__file__).resolve().parents[1]
+    whm = PlayerKit.from_yaml(repo_root / "data" / "kits" / "white_mage_heavyweight.yaml")
+    sch = PlayerKit.from_yaml(repo_root / "data" / "kits" / "scholar_heavyweight.yaml")
+    sge = PlayerKit.from_yaml(repo_root / "data" / "kits" / "sage_heavyweight.yaml")
+    ast = PlayerKit.from_yaml(repo_root / "data" / "kits" / "astrologian_heavyweight.yaml")
+
+    # Sanity-check YAML buff fields on all 4 healers
+    assert next(s for s in whm.skills if s.id == "temperance").healing_magic_bonus == pytest.approx(0.20)
+    assert next(s for s in whm.skills if s.id == "asylum").healing_received_bonus == pytest.approx(0.10)
+    assert next(s for s in sch.skills if s.id == "fey_illumination").healing_magic_bonus == pytest.approx(0.10)
+    assert next(s for s in sch.skills if s.id == "fey_illumination").healing_magic_bonus_scope == "party"
+    assert next(s for s in sch.skills if s.id == "protraction").healing_received_bonus == pytest.approx(0.20)
+    assert next(s for s in ast.skills if s.id == "neutral_sect").healing_magic_bonus == pytest.approx(0.20)
+    assert next(s for s in sge.skills if s.id == "physis_ii").healing_received_bonus == pytest.approx(0.10)
+    assert next(s for s in sge.skills if s.id == "philosophia").healing_magic_bonus == pytest.approx(0.20)
+    assert next(s for s in sge.skills if s.id == "krasis").healing_received_bonus == pytest.approx(0.20)
+
+    tl = EncounterTimeline(encounter_name="Heal Buff Physics", duration_s=40.0, events=[])
+    eng = DualHealerEngine(whm, sch, tl, damage_variance=0.0, partner_trust_scale=0.0)
+    eng.reset(deterministic=True, fixed_tick_phase=1.5)
+
+    sk_temp = next(s for s in whm.skills if s.id == "temperance")
+    sk_asyl = next(s for s in whm.skills if s.id == "asylum")
+    sk_rapt = next(s for s in whm.skills if s.id == "afflatus_rapture")
+    sk_assize = next(s for s in whm.skills if s.id == "assize")
+    sk_fey = next(s for s in sch.skills if s.id == "fey_illumination")
+    sk_prot = next(s for s in sch.skills if s.id == "protraction")
+    sk_conc = next(s for s in sch.skills if s.id == "concitation")
+
+    # Apply Temperance (h1 self +20% magic), Fey Illumination (party +10% magic), Asylum (party +10% recv), Protraction (mt +20% recv)
+    eng._apply_skill_effects(sk_temp, "party", owner="h1")
+    eng._apply_skill_effects(sk_fey, "party", owner="h2")
+    eng._apply_skill_effects(sk_asyl, "party", owner="h1")
+    eng._apply_skill_effects(sk_prot, "mt", owner="h2")
+
+    # 1) Healing magic spell by H1 (Rapture 400p = 32,000 base):
+    #    party: 32,000 * 1.20 (Temp) * 1.10 (Fey) * 1.10 (Asylum) = 46,464
+    #    mt:    32,000 * 1.20 * 1.10 * 1.10 * 1.20 (Protraction) = 55,756.8
+    eng.hp["party"] = 10_000.0
+    eng.hp["mt"] = 10_000.0
+    eng._apply_skill_effects(sk_rapt, "party", owner="h1")
+    assert eng.hp["party"] - 10_000.0 == pytest.approx(32_000.0 * 1.20 * 1.10 * 1.10, rel=1e-4)
+    assert eng.hp["mt"] - 10_000.0 == pytest.approx(32_000.0 * 1.20 * 1.10 * 1.10 * 1.20, rel=1e-4)
+
+    # 2) oGCD ability by H1 (Assize 400p = 32,000 base):
+    #    MUST NOT receive Temperance or Fey Illumination; MUST receive Asylum (+10%) & Protraction (+20% on MT)!
+    eng.hp["party"] = 10_000.0
+    eng.hp["mt"] = 10_000.0
+    eng._apply_skill_effects(sk_assize, "party", owner="h1")
+    assert eng.hp["party"] - 10_000.0 == pytest.approx(32_000.0 * 1.10, rel=1e-4)
+    assert eng.hp["mt"] - 10_000.0 == pytest.approx(32_000.0 * 1.10 * 1.20, rel=1e-4)
+
+    # 3) Healing magic spell by H2 (Concitation 200p heal + 320p shield):
+    #    MUST receive Fey Illumination (+10% party) & Asylum (+10%), MUST NOT receive H1's self-only Temperance!
+    eng.hp["party"] = 10_000.0
+    eng.shields["party"] = []
+    eng._apply_skill_effects(sk_conc, "party", owner="h2")
+    assert eng.hp["party"] - 10_000.0 == pytest.approx(16_000.0 * 1.10 * 1.10, rel=1e-4)
+    assert eng.total_shield("party") == pytest.approx(25_600.0 * 1.10 * 1.10, rel=1e-4)
+
+
 
 
 
