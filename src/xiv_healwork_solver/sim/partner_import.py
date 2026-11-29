@@ -381,6 +381,9 @@ def solve_with_partner_sheet(
         maximize_duo_dps_at_100pct_survival,
     )
 
+    if timeline.ilvl_sync is not None or timeline.observed_max_hp_party is not None or timeline.observed_max_hp_tank is not None:
+        my_kit = my_kit.with_gear_overrides(timeline=timeline)
+        partner_kit = partner_kit.with_gear_overrides(timeline=timeline)
     duo_tl = strip_cohealer_from_timeline(
         timeline, tank_empirical_heal_retain_ratio=tank_empirical_heal_retain_ratio
     )

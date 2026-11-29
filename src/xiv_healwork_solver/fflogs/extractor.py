@@ -245,12 +245,13 @@ def extract_damage_timeline(
         for ci in range(len(clusters) - 1, -1, -1):
             cl = clusters[ci]
             dt_last = h["time_s"] - cl[-1]["time_s"]
-            if dt_last > 8.0:
+            if dt_last > 4.0:
                 break
             if cl[0]["ability_id"] != h["ability_id"]:
                 continue
-            # Same hit cluster within cluster_window_s, OR disjoint-target wave within 6.0s!
-            if dt_last <= cluster_window_s or (dt_last <= 6.0 and tid != -1 and tid not in cluster_targets[ci]):
+            # Same hit cluster within cluster_window_s, OR disjoint-target split wave within 3.5s
+            # (never fold 6s-apart rotation waves like 968s/974s/980s elemental triads onto t=968s!)
+            if dt_last <= cluster_window_s or (dt_last <= 3.5 and tid != -1 and tid not in cluster_targets[ci]):
                 cl.append(h)
                 if tid != -1:
                     cluster_targets[ci].add(tid)
@@ -313,8 +314,14 @@ def extract_damage_timeline(
         hit_count = 1 if is_set_hp1 else max(1, round(len(cl) / max(1, len(unique_targets))))
         first_t = cl[0]["time_s"]
         last_t = cl[-1]["time_s"]
+        # When a single-hit mechanic sweeps across role waves over >1.5s (e.g. Tanks 706.9s -> Healers 708.2s -> DPS 709.5-710.8s),
+        # place the party channel's impact at the median non-tank hit time so it doesn't artificially collide with an earlier hit!
+        if scope == "party" and hit_count == 1 and (last_t - first_t) > 1.5 and nontank_targets:
+            nt_times = sorted(x["time_s"] for x in cl if x["target_id"] is not None and int(x["target_id"]) not in tank_slot_by_id)
+            if nt_times:
+                first_t = nt_times[len(nt_times) // 2]
         hit_interval = round((last_t - first_t) / (hit_count - 1), 2) if hit_count > 1 and last_t > first_t else 0.0
-        snap_t = round(min(x["snapshot_s"] for x in cl), 2)
+        snap_t = round(min(first_t, min(x["snapshot_s"] for x in cl)), 2)
 
         # Attach subsequent unconsumed DoT ticks from the same ability (never double-count overlapping apps)
         matching_dots: list[float] = []

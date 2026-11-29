@@ -89,6 +89,7 @@ class DuoStressReport:
     worst_failure_time_s: float | None
     worst_failure_channel: str | None
     worst_failure_phase: float
+    worst_failure_roll: float
     worst_deficit_hp: float
     mean_h1_expected_potency: float
     mean_h2_expected_potency: float
@@ -649,6 +650,7 @@ def stress_test_duo_plan(
     w_fail_t: float | None = None
     w_fail_ch: str | None = None
     w_fail_phase = 0.0
+    w_fail_roll = damage_roll
     w_def = 0.0
     h1_pots, h2_pots, c_pots, c_losses, c_effs = [], [], [], [], []
     h1_gcds, h2_gcds, h1_fil, h2_fil = [], [], [], []
@@ -670,6 +672,7 @@ def stress_test_duo_plan(
                     w_fail_t = ft
                     w_fail_ch = res.first_death_channel
                     w_fail_phase = phase
+                    w_fail_roll = roll
                     w_def = res.deficit_hp
             for ch in ("party", "mt", "st"):
                 worst_hp[ch] = min(worst_hp[ch], res.min_hp_ratio.get(ch, 1.0))
@@ -701,6 +704,7 @@ def stress_test_duo_plan(
         worst_failure_time_s=w_fail_t,
         worst_failure_channel=w_fail_ch,
         worst_failure_phase=w_fail_phase,
+        worst_failure_roll=w_fail_roll,
         worst_deficit_hp=round(w_def, 1),
         mean_h1_expected_potency=round(sum(h1_pots) / n, 1),
         mean_h2_expected_potency=round(sum(h2_pots) / n, 1),
@@ -722,6 +726,223 @@ def stress_test_duo_plan(
     )
 
 
+def build_priority_anchor_seed(
+    kit_h1: PlayerKit,
+    kit_h2: PlayerKit,
+    timeline: EncounterTimeline,
+    *,
+    damage_roll: float = 1.05,
+    allowed_actors: tuple[str, ...] = ("h1", "h2"),
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[tuple[str, str, float]]]:
+    """Solve the hardest party checks FIRST (real raid mitigation-puzzle order):
+    rank raidwides & burst clusters by post-tank/DPS effective damage, reserve long-CD (>=60s)
+    mitigations, shields, and burst HoTs on the deadliest mechanics first (using downtime
+    windows for 0-DPS-loss pre-deployment when possible), and return locked anchors so
+    subsequent forward repair never wastes a reserved major CD on a lighter earlier hit.
+    """
+    max_hp = min(kit_h1.max_hp_party, kit_h2.max_hp_party)
+    party_evs = [
+        e for e in sorted(timeline.events, key=lambda x: x.time_s)
+        if e.target_scope == "party" and e.mechanic_effect == "normal" and e.raw_damage > 0.0
+    ]
+    if not party_evs:
+        return [], [], []
+
+    # Score every party hit by post-non-healer effective damage + 10s & 30s sustained burst load
+    # (catches Ultimate final heal-check gauntlets like 1059-1089s 8-hit Forsaken totaling 2.38M!)
+    scored: list[tuple[float, float, float, Any]] = []
+    for e in party_evs:
+        rem = 1.0
+        sh = 0.0
+        for p in timeline.partner_profile:
+            if p.event_id != e.id or p.target_channel not in ("party", "boss"):
+                continue
+            m = p.effective_mitigation(e.damage_type) * p.probability
+            rem *= (1.0 - m)
+            sh += p.shield_value * p.probability
+        eff_after_pt = max(0.0, e.raw_damage * damage_roll * rem - sh)
+        burst_10s = sum(
+            x.raw_damage * damage_roll
+            for x in party_evs
+            if 0.0 <= x.time_s - e.time_s <= 10.0
+        )
+        burst_25s = sum(
+            x.raw_damage * damage_roll
+            for x in party_evs
+            if 0.0 <= x.time_s - e.time_s <= 25.0
+        )
+        # Only prioritize genuinely dangerous hits or heavy burst clusters
+        if eff_after_pt >= max_hp * 0.78 or burst_10s >= max_hp * 2.1 or burst_25s >= max_hp * 4.5:
+            severity = eff_after_pt + 0.22 * burst_10s + 0.18 * burst_25s
+            scored.append((severity, eff_after_pt, max(burst_10s, burst_25s * 0.5), e))
+
+    scored.sort(key=lambda x: x[0], reverse=True)
+
+    # Deduplicate anchors within 11.0s (allows staggering first half & second half of a 30s final gauntlet!)
+    anchors_evs: list[tuple[float, float, Any]] = []
+    for _, eff_after_pt, burst_load, e in scored:
+        if any(abs(e.time_s - prev_e.time_s) < 11.0 for _, _, prev_e in anchors_evs):
+            continue
+        anchors_evs.append((eff_after_pt, burst_load, e))
+
+    # Gather major party CDs (>=60s) from allowed actors, ordered by defensive leverage & low DPS cost
+    major_skills: list[tuple[str, PlayerKit, SkillDef, str]] = []
+    for who, kit in (("h1", kit_h1), ("h2", kit_h2)):
+        if who not in allowed_actors:
+            continue
+        for sk in kit.skills:
+            if sk.cooldown_s < 60.0 or sk.target_scope != "party" or sk.mp_regen_per_tick > 0:
+                continue
+            if sk.id in ("assize", "earthly_star"):
+                continue
+            mit_val = max(sk.mitigation_all, sk.mitigation_magical)
+            sh_val = sk.shield_value * kit.gear_stats.heal_scale_multiplier
+            hot_val = (sk.heal_hot_total + sk.heal_instant + sk.delayed_heal_value) * kit.gear_stats.heal_scale_multiplier
+            if mit_val >= 0.05:
+                cat = "mit"
+            elif sh_val >= 18_000.0:
+                cat = "shield"
+            elif hot_val >= 32_000.0:
+                cat = "burst_heal"
+            else:
+                continue
+            major_skills.append((who, kit, sk, cat))
+
+    # Sort major skills: mitigations first (highest mit, lowest potency loss), then big shields, then burst HoTs
+    cat_rank = {"mit": 0, "shield": 1, "burst_heal": 2}
+    major_skills.sort(
+        key=lambda it: (
+            cat_rank[it[3]],
+            it[1].expected_skill_potency_loss(it[2], 0.0, False),
+            -max(it[2].mitigation_all, it[2].mitigation_magical),
+            -it[2].shield_value,
+            -it[2].cooldown_s,
+        )
+    )
+
+    # Track prepull CD lockouts & reserved timestamps per (who, skill_id) and busy timestamps per actor
+    reserved_by_skill: dict[tuple[str, str], list[float]] = {}
+    busy_times: dict[str, list[float]] = {"h1": [], "h2": []}
+    for who, kit in (("h1", kit_h1), ("h2", kit_h2)):
+        sk_cd = {s.id: s.cooldown_s for s in kit.skills}
+        for pp in kit.prepull_actions:
+            if pp.consumes_cooldown and pp.skill_id in sk_cd:
+                reserved_by_skill.setdefault((who, pp.skill_id), []).append(pp.offset_s)
+
+    def _pick_cast_time(who: str, sk: SkillDef, ev: Any) -> float | None:
+        snap_t = ev.effective_snapshot_time()
+        prev_ts = reserved_by_skill.get((who, sk.id), [])
+        sh_dur = sk.shield_duration_s if sk.shield_duration_s is not None else (max(sk.duration_s, 30.0) if sk.shield_value > 0 else sk.duration_s)
+        eff_dur = sh_dur if (sk.shield_value >= 25_000.0 and sh_dur >= 20.0) else max(sk.duration_s, 6.0)
+
+        def _is_legal(cand: float) -> bool:
+            if cand < 1.0 or cand >= snap_t - 0.5:
+                return False
+            if sk.needs_boss_target() and not timeline.is_boss_targetable(cand):
+                return False
+            if any(abs(cand - bt) < 1.5 for bt in busy_times[who]):
+                return False
+            if any(abs(cand - pt) < sk.cooldown_s + 2.0 for pt in prev_ts):
+                return False
+            return True
+
+        # 1. Prefer 0-DPS-loss pre-deployment during an untargetable downtime window if barrier reaches snap_t!
+        if sk.shield_value >= 25_000.0 and sh_dur >= 25.0 and not sk.needs_boss_target():
+            for dt in timeline.downtime_windows:
+                lo = max(dt.start_s + 0.5, snap_t - sh_dur + 0.8)
+                hi = min(dt.end_s - 0.3, snap_t - 1.5)
+                if hi >= lo:
+                    cand = round(hi, 2)
+                    if _is_legal(cand):
+                        return cand
+        # 2. Early-Cast Lookahead (real Ultimate technique!): if another deadly anchor arrives within
+        #    [cooldown_s - eff_dur + 3.0, cooldown_s + 5.0] after snap_t, pre-cast this 15-30s buff early
+        #    so its CD comes back in time for BOTH mechanics (e.g. 219s Temperance/Expedient -> 238s Forsaken AND 343s LoJ!)
+        need_early = False
+        if eff_dur >= 15.0 and sk.cooldown_s >= 60.0:
+            for _, _, other_ev in anchors_evs:
+                dt_next = other_ev.effective_snapshot_time() - snap_t
+                if (sk.cooldown_s - eff_dur + 2.0) <= dt_next <= (sk.cooldown_s + 5.0):
+                    need_early = True
+                    break
+        if need_early:
+            early_off = max(2.5, eff_dur - 2.5)
+            for jitter in (0.0, 1.5, -1.0, 3.0, -2.0, 4.5):
+                cand = round(snap_t - early_off + jitter, 2)
+                if _is_legal(cand):
+                    return cand
+        # 3. Standard placement before snapshot (also tries late offsets up to snap_t - 1.0s to catch returning CDs!)
+        base_off = min(6.0, max(2.2, eff_dur * 0.28)) if (sk.mitigation_all > 0 or sk.mitigation_magical > 0 or sk.shield_value > 0) else 3.0
+        cands = [round(snap_t - base_off + j, 2) for j in (0.0, -1.5, 1.5, -3.0, 3.0)] + [round(snap_t - lo_off, 2) for lo_off in (2.0, 1.4, 1.0)]
+        for cand in cands:
+            if _is_legal(cand):
+                return cand
+        return None
+
+    h1_out: list[dict[str, Any]] = []
+    h2_out: list[dict[str, Any]] = []
+    locked: list[tuple[str, str, float]] = []
+
+    for eff_after_pt, burst_10s, ev in anchors_evs:
+        rem_mit = 1.0
+        added_sh = 0.0
+        added_mit = 0
+        added_burst = 0
+        used_groups: set[str] = set()
+        used_shield_groups: set[str] = set()
+        # Cap major CDs per single check so one mid-fight hit doesn't starve a 30s gauntlet 60s later!
+        target_cap = max_hp * 0.80
+        max_major_mits = 2 if eff_after_pt < max_hp * 1.55 else 3
+
+        for who, kit, sk, cat in major_skills:
+            cur_eff = max(0.0, eff_after_pt * rem_mit - added_sh)
+            need_mit_or_sh = cur_eff > target_cap
+            need_burst = burst_10s >= max_hp * 2.3 and added_burst < 1
+            if cat == "mit" and (not need_mit_or_sh or added_mit >= max_major_mits):
+                continue
+            if cat == "shield" and not need_mit_or_sh:
+                continue
+            if cat == "burst_heal" and not need_burst:
+                continue
+            if sk.stack_group and sk.stack_group in used_groups:
+                continue
+            if sk.shield_stack_group and sk.shield_stack_group in used_shield_groups and sk.shield_value > 0 and max(sk.mitigation_all, sk.mitigation_magical) <= 0:
+                continue
+            cand_t = _pick_cast_time(who, sk, ev)
+            if cand_t is None:
+                continue
+            prev_ts = reserved_by_skill.get((who, sk.id), [])
+            if any(abs(cand_t - pt) < sk.cooldown_s + 2.5 for pt in prev_ts):
+                continue
+
+            # Reserve this major CD on this high-priority mechanic!
+            reserved_by_skill.setdefault((who, sk.id), []).append(cand_t)
+            busy_times[who].append(cand_t)
+            entry = {"cast_at_s": cand_t, "skill_id": sk.id, "target_channel": "party"}
+            if who == "h1":
+                h1_out.append(entry)
+            else:
+                h2_out.append(entry)
+            locked.append((who, sk.id, cand_t))
+
+            if sk.stack_group:
+                used_groups.add(sk.stack_group)
+            if sk.shield_stack_group and sk.shield_value > 0:
+                used_shield_groups.add(sk.shield_stack_group)
+            m_val = sk.mitigation_all if ev.damage_type == "physical" else max(sk.mitigation_all, sk.mitigation_magical)
+            if m_val > 0:
+                rem_mit *= (1.0 - m_val)
+                added_mit += 1
+            if sk.shield_value > 0:
+                added_sh += sk.shield_value * kit.gear_stats.heal_scale_multiplier
+            if cat == "burst_heal":
+                added_burst += 1
+
+    h1_out.sort(key=lambda x: x["cast_at_s"])
+    h2_out.sort(key=lambda x: x["cast_at_s"])
+    return h1_out, h2_out, locked
+
+
 def harden_duo_to_100pct(
     kit_h1: PlayerKit,
     kit_h2: PlayerKit,
@@ -735,9 +956,11 @@ def harden_duo_to_100pct(
     min_hp_margin_ratio: float = 0.0,
     allowed_actors: tuple[str, ...] = ("h1", "h2"),
     all_rolls: bool = True,
+    locked_anchors: list[tuple[str, str, float]] | None = None,
 ) -> tuple[OptimizationPlan, OptimizationPlan, DuoStressReport, int]:
     """Iteratively add the lowest combined-DPS-cost legal skill from `allowed_actors` until 100.0% survival
-    (and optional `min_hp_margin_ratio` floor). Uses fast 2-phase screening before 12-phase certification!
+    (and optional `min_hp_margin_ratio` floor), protecting future priority-anchor CDs and using CD-steal
+    backtracking when an earlier lighter hit blocked a needed major CD.
     """
     cur1 = plan_h1.model_copy(deep=True)
     cur2 = plan_h2.model_copy(deep=True)
@@ -754,6 +977,7 @@ def harden_duo_to_100pct(
         return cur1, cur2, rep, 0
 
     events_sorted = sorted(timeline.events, key=lambda e: e.time_s)
+    anchors = list(locked_anchors or [])
     pool: list[tuple[str, PlayerKit, SkillDef]] = []
     if "h1" in allowed_actors:
         pool.extend(("h1", kit_h1, sk) for sk in kit_h1.skills)
@@ -792,6 +1016,7 @@ def harden_duo_to_100pct(
             fail_t = worst_ev_t
             fail_ch = worst_ev_ch
             is_esuna = False
+            is_hp_trig = False
         else:
             if rep.worst_failure_time_s is None:
                 break
@@ -799,80 +1024,158 @@ def harden_duo_to_100pct(
             raw_ch = rep.worst_failure_channel or "party"
             fail_ch = raw_ch.split("(")[0]
             is_esuna = "esuna_doom" in raw_ch
+            is_hp_trig = "hp_trigger" in raw_ch
 
-        # Fast screen on the EXACT failing phase (`rep.worst_failure_phase`), then certify top-5 on all `n_phases`!
+        # Fast screen on the EXACT failing phase (`rep.worst_failure_phase`), then certify top candidates on all `n_phases`!
         shortlist: list[tuple[tuple[float, float, float, float], OptimizationPlan, OptimizationPlan]] = []
-        offsets = (0.7, 1.8, 4.0, 8.0, 12.0) if not is_esuna else (4.0, 7.0)
+        if is_esuna:
+            offsets: tuple[float, ...] = (4.0, 7.0)
+        elif is_hp_trig:
+            offsets = (2.5, 5.5, 9.0, 12.5, 15.5)
+        else:
+            offsets = (0.7, 1.8, 4.0, 8.0, 12.0)
         base_drops = rep.max_dropped_actions
         base_min_hp = min(rep.worst_min_hp_ratio.values())
         screen_phase = rep.worst_failure_phase if not margin_mode else 0.0
+        screen_roll = rep.worst_failure_roll if not margin_mode else damage_roll
 
-        for who, k_who, sk in pool:
-            if is_esuna:
-                if not sk.cleanses_debuff:
+        def _violates_future_anchor(who: str, sk: SkillDef, cast_t: float) -> bool:
+            if sk.cooldown_s < 60.0:
+                return False
+            for a_who, a_sid, a_t in anchors:
+                if a_who == who and a_sid == sk.id and a_t > fail_t + 2.0:
+                    if abs(a_t - cast_t) < sk.cooldown_s + 2.0:
+                        return True
+            return False
+
+        for guard_anchors in (True, False):
+            shortlist.clear()
+            for who, k_who, sk in pool:
+                if is_esuna:
+                    if not sk.cleanses_debuff:
+                        continue
+                    t_ch = fail_ch if fail_ch in ("mt", "st") else "party"
+                else:
+                    helps, t_ch = _skill_helps_channel(sk, fail_ch, k_who)
+                    if not helps:
+                        continue
+                target_plan = cur1 if who == "h1" else cur2
+                for off in offsets:
+                    cast_t = round(max(0.5, fail_t - off), 2)
+                    if guard_anchors and _violates_future_anchor(who, sk, cast_t):
+                        continue
+                    if sk.needs_boss_target() and not timeline.is_boss_targetable(cast_t):
+                        continue
+                    if any(a.skill_id == sk.id and abs(a.cast_at_s - cast_t) < 2.1 for a in target_plan.actions):
+                        continue
+                    nxt = next((e for e in events_sorted if e.time_s >= cast_t - 0.5), None)
+                    new_act = PlannedAction(
+                        event_id=nxt.id if nxt is not None else f"duo_{repairs}",
+                        event_name=nxt.name if nxt is not None else "Safety Buffer",
+                        event_time_s=nxt.time_s if nxt is not None else round(fail_t, 2),
+                        target_scope="boss_debuff" if t_ch == "boss" else t_ch,  # type: ignore[arg-type]
+                        cast_at_s=cast_t,
+                        skill_id=sk.id,
+                        skill_name=sk.name,
+                        action_id=sk.action_id,
+                        target_channel=t_ch,  # type: ignore[arg-type]
+                        is_gcd=sk.is_gcd,
+                        weave_cost=sk.weave_cost,
+                    )
+                    trial_acts = sorted(target_plan.actions + [new_act], key=lambda a: (a.cast_at_s, 0 if a.is_gcd else 1))
+                    t1 = cur1.model_copy(update={"actions": trial_acts}) if who == "h1" else cur1
+                    t2 = cur2.model_copy(update={"actions": trial_acts}) if who == "h2" else cur2
+
+                    q0 = replay_duo_plan(
+                        kit_h1, kit_h2, timeline, t1, t2,
+                        deterministic=True, fixed_tick_phase=screen_phase, forced_damage_roll=screen_roll,
+                    )
+                    q_drops = q0.h1_dropped_actions + q0.h2_dropped_actions
+                    if margin_mode:
+                        if q_drops > base_drops:
+                            continue
+                        q_min = min(q0.min_hp_ratio.values())
+                        if not q0.survived or q_min <= base_min_hp + 0.002:
+                            continue
+                        pot_loss = _effective_potency_loss(k_who, timeline, sk, cast_t)
+                        share_dev = abs(q0.h1_effective_heal_share_pct - 50.0) * 0.25 if len(allowed_actors) > 1 else 0.0
+                        s_key = (1.0 if q_min >= min_hp_margin_ratio else 0.0, q_min, -pot_loss - sk.dps_cost * 10.0 - share_dev, 0.0)
+                    else:
+                        q_prog = (timeline.duration_s + 100.0) if q0.survived else (q0.first_death_time_s or 0.0)
+                        # Only reject extra drops if we did NOT meaningfully advance past `fail_t`
+                        # (surviving further into the fight can legitimately reach later pre-seeded anchors; Pass 0 cleans drops!)
+                        if q_drops > base_drops and q_prog <= fail_t + 5.0:
+                            continue
+                        cleared = 2.0 if q_prog > fail_t + 0.5 else (1.0 if q_prog > fail_t + 0.02 else 0.0)
+                        min_def_gain = min(1_500.0, max(50.0, rep.worst_deficit_hp * 0.15))
+                        if cleared == 0.0 and q0.deficit_hp >= rep.worst_deficit_hp - min_def_gain:
+                            continue
+                        pot_loss = _effective_potency_loss(k_who, timeline, sk, cast_t)
+                        share_dev = abs(q0.h1_effective_heal_share_pct - 50.0) * 0.25 if len(allowed_actors) > 1 else 0.0
+                        s_key = (cleared, q_prog, -q0.deficit_hp * 1e-4 - max(0, q_drops - base_drops) * 2.0, -pot_loss - sk.dps_cost * 10.0 - share_dev)
+                    shortlist.append((s_key, t1, t2))
+            if shortlist or not anchors:
+                break
+
+        # Bidirectional CD-Borrow Backtracking: if no additive skill helped (e.g. a major CD >=60s was burned earlier
+        # OR locked on an upcoming future anchor blocking `fail_t`), try relocating that blocking cast to `fail_t`!
+        if not shortlist and not margin_mode:
+            for who, k_who, sk in pool:
+                if sk.cooldown_s < 60.0:
                     continue
-                t_ch = fail_ch if fail_ch in ("mt", "st") else "party"
-            else:
                 helps, t_ch = _skill_helps_channel(sk, fail_ch, k_who)
                 if not helps:
                     continue
-            target_plan = cur1 if who == "h1" else cur2
-            for off in offsets:
-                cast_t = round(max(0.5, fail_t - off), 2)
-                if sk.needs_boss_target() and not timeline.is_boss_targetable(cast_t):
-                    continue
-                if any(a.skill_id == sk.id and abs(a.cast_at_s - cast_t) < 2.5 for a in target_plan.actions):
-                    continue
-                nxt = next((e for e in events_sorted if e.time_s >= cast_t - 0.5), None)
-                new_act = PlannedAction(
-                    event_id=nxt.id if nxt is not None else f"duo_{repairs}",
-                    event_name=nxt.name if nxt is not None else "Safety Buffer",
-                    event_time_s=nxt.time_s if nxt is not None else round(fail_t, 2),
-                    target_scope="boss_debuff" if t_ch == "boss" else t_ch,  # type: ignore[arg-type]
-                    cast_at_s=cast_t,
-                    skill_id=sk.id,
-                    skill_name=sk.name,
-                    action_id=sk.action_id,
-                    target_channel=t_ch,  # type: ignore[arg-type]
-                    is_gcd=sk.is_gcd,
-                    weave_cost=sk.weave_cost,
-                )
-                trial_acts = sorted(target_plan.actions + [new_act], key=lambda a: (a.cast_at_s, 0 if a.is_gcd else 1))
-                t1 = cur1.model_copy(update={"actions": trial_acts}) if who == "h1" else cur1
-                t2 = cur2.model_copy(update={"actions": trial_acts}) if who == "h2" else cur2
-
-                q0 = replay_duo_plan(
-                    kit_h1, kit_h2, timeline, t1, t2,
-                    deterministic=True, fixed_tick_phase=screen_phase, forced_damage_roll=damage_roll,
-                )
-                if (q0.h1_dropped_actions + q0.h2_dropped_actions) > base_drops:
-                    continue
-                if margin_mode:
-                    q_min = min(q0.min_hp_ratio.values())
-                    if not q0.survived or q_min <= base_min_hp + 0.002:
+                target_plan = cur1 if who == "h1" else cur2
+                # Blockers can be EITHER earlier casts in [fail_t - cd, fail_t - 10s] OR future anchors in (fail_t, fail_t + cd]!
+                blockers = [
+                    (idx, a) for idx, a in enumerate(target_plan.actions)
+                    if a.skill_id == sk.id
+                    and (
+                        (fail_t - sk.cooldown_s - 2.0) <= a.cast_at_s <= (fail_t - 10.0)
+                        or (fail_t < a.cast_at_s <= fail_t + sk.cooldown_s + 2.5)
+                    )
+                ]
+                for b_idx, _ in blockers:
+                    cast_t = round(max(0.5, fail_t - 3.0), 2)
+                    if sk.needs_boss_target() and not timeline.is_boss_targetable(cast_t):
                         continue
-                    pot_loss = _effective_potency_loss(k_who, timeline, sk, cast_t)
-                    share_dev = abs(q0.h1_effective_heal_share_pct - 50.0) * 0.25 if len(allowed_actors) > 1 else 0.0
-                    s_key = (1.0 if q_min >= min_hp_margin_ratio else 0.0, q_min, -pot_loss - sk.dps_cost * 10.0 - share_dev, 0.0)
-                else:
+                    nxt = next((e for e in events_sorted if e.time_s >= cast_t - 0.5), None)
+                    moved = PlannedAction(
+                        event_id=nxt.id if nxt is not None else f"steal_{repairs}",
+                        event_name=nxt.name if nxt is not None else "Relocated Anchor",
+                        event_time_s=nxt.time_s if nxt is not None else round(fail_t, 2),
+                        target_scope="boss_debuff" if t_ch == "boss" else t_ch,  # type: ignore[arg-type]
+                        cast_at_s=cast_t,
+                        skill_id=sk.id,
+                        skill_name=sk.name,
+                        action_id=sk.action_id,
+                        target_channel=t_ch,  # type: ignore[arg-type]
+                        is_gcd=sk.is_gcd,
+                        weave_cost=sk.weave_cost,
+                    )
+                    t_acts = sorted(target_plan.actions[:b_idx] + target_plan.actions[b_idx + 1 :] + [moved], key=lambda a: (a.cast_at_s, 0 if a.is_gcd else 1))
+                    t1 = cur1.model_copy(update={"actions": t_acts}) if who == "h1" else cur1
+                    t2 = cur2.model_copy(update={"actions": t_acts}) if who == "h2" else cur2
+                    q0 = replay_duo_plan(kit_h1, kit_h2, timeline, t1, t2, deterministic=True, fixed_tick_phase=screen_phase, forced_damage_roll=damage_roll)
+                    if (q0.h1_dropped_actions + q0.h2_dropped_actions) > base_drops:
+                        continue
                     q_prog = (timeline.duration_s + 100.0) if q0.survived else (q0.first_death_time_s or 0.0)
-                    cleared = 2.0 if q_prog > fail_t + 0.5 else (1.0 if q_prog > fail_t + 0.02 else 0.0)
-                    min_def_gain = min(1_500.0, max(50.0, rep.worst_deficit_hp * 0.15))
-                    if cleared == 0.0 and q0.deficit_hp >= rep.worst_deficit_hp - min_def_gain:
-                        continue
-                    pot_loss = _effective_potency_loss(k_who, timeline, sk, cast_t)
-                    share_dev = abs(q0.h1_effective_heal_share_pct - 50.0) * 0.25 if len(allowed_actors) > 1 else 0.0
-                    s_key = (cleared, q_prog, -q0.deficit_hp * 1e-4, -pot_loss - sk.dps_cost * 10.0 - share_dev)
-                shortlist.append((s_key, t1, t2))
+                    if q_prog > fail_t + 0.02 or (abs(q_prog - fail_t) <= 0.02 and q0.deficit_hp < rep.worst_deficit_hp - 100.0):
+                        cleared = 2.0 if q_prog > fail_t + 0.5 else 1.0
+                        shortlist.append(((cleared, q_prog, -q0.deficit_hp * 1e-4, 0.0), t1, t2))
 
         if not shortlist:
             break
         shortlist.sort(key=lambda x: x[0], reverse=True)
         best_choice: tuple[tuple[float, float, float, float], OptimizationPlan, OptimizationPlan, DuoStressReport] | None = None
         checked_full = 0
-        for s_key, t1, t2 in shortlist[:10]:
+        top_k = 6 if not all_rolls else 10
+        early_k = 3 if not all_rolls else 4
+        for s_key, t1, t2 in shortlist[:top_k]:
             t_rep = stress_test_duo_plan(kit_h1, kit_h2, timeline, t1, t2, damage_roll=damage_roll, n_phases=n_phases, all_rolls=all_rolls)
-            if t_rep.max_dropped_actions > base_drops:
+            prog_t = t_rep.worst_failure_time_s if t_rep.worst_failure_time_s is not None else (timeline.duration_s + 100.0)
+            if t_rep.max_dropped_actions > base_drops and (margin_mode or prog_t <= fail_t + 5.0):
                 continue
             checked_full += 1
             if margin_mode:
@@ -902,12 +1205,11 @@ def harden_duo_to_100pct(
                     if (t_rep.worst_failure_time_s is None or t_rep.worst_failure_time_s > fail_t + 0.5)
                     else (1.0 if (t_rep.worst_failure_time_s is not None and t_rep.worst_failure_time_s > fail_t + 0.02) else 0.0)
                 )
-                prog_t = t_rep.worst_failure_time_s if t_rep.worst_failure_time_s is not None else (timeline.duration_s + 100.0)
                 key = (cleared_here, t_rep.survival_rate_pct, prog_t, t_rep.mean_combined_expected_potency)
             if best_choice is None or key > best_choice[0]:
                 best_choice = (key, t1, t2, t_rep)
-            # Early exit once we have evaluated >=4 clean candidates AND already cleared this failure point cleanly!
-            if checked_full >= 4 and best_choice is not None and best_choice[0][0] >= 2.0:
+            # Early exit once we have evaluated >=early_k clean candidates AND already cleared this failure point cleanly!
+            if checked_full >= early_k and best_choice is not None and best_choice[0][0] >= 2.0:
                 break
 
         if best_choice is None:
@@ -955,7 +1257,7 @@ def maximize_duo_dps_at_100pct_survival(
     def _score(r: DuoStressReport) -> tuple[float, float, float]:
         return (r.mean_combined_expected_potency, -r.mean_combined_potency_lost, -r.mean_combined_overheal_pct)
 
-    # Pass 0: strip any ghost/dropped casts from allowed actors
+    # Pass 0: strip any ghost/dropped casts from allowed actors (fast 1-phase pre-screen first!)
     if rep.max_dropped_actions > 0:
         cleaned = True
         while cleaned and rep.max_dropped_actions > 0:
@@ -966,6 +1268,9 @@ def maximize_duo_dps_at_100pct_survival(
                     t_acts = acts[:idx] + acts[idx + 1 :]
                     t1 = cur1.model_copy(update={"actions": t_acts}) if who == "h1" else cur1
                     t2 = cur2.model_copy(update={"actions": t_acts}) if who == "h2" else cur2
+                    q_chk = replay_duo_plan(kit_h1, kit_h2, timeline, t1, t2, deterministic=True, fixed_tick_phase=0.0, forced_damage_roll=damage_roll)
+                    if not q_chk.survived or (q_chk.h1_dropped_actions + q_chk.h2_dropped_actions) >= rep.max_dropped_actions:
+                        continue
                     t_rep = stress_test_duo_plan(kit_h1, kit_h2, timeline, t1, t2, damage_roll=damage_roll, n_phases=n_phases)
                     if (
                         t_rep.survival_rate_pct >= 100.0
@@ -1120,6 +1425,10 @@ def solve_duo_healwork(
     tank_empirical_heal_retain_ratio: float = 0.55,
 ) -> tuple[OptimizationPlan, OptimizationPlan, DuoStressReport, EncounterTimeline, dict[str, int]]:
     """Mode B entry point: jointly solve & certify a unified H1 + H2 healwork sheet."""
+    # Enforce encounter iLvl sync cap & real FFLogs-observed Max HP when present on the timeline
+    if timeline.ilvl_sync is not None or timeline.observed_max_hp_party is not None or timeline.observed_max_hp_tank is not None:
+        kit_h1 = kit_h1.with_gear_overrides(timeline=timeline)
+        kit_h2 = kit_h2.with_gear_overrides(timeline=timeline)
     duo_tl = (
         strip_cohealer_from_timeline(timeline, tank_empirical_heal_retain_ratio=tank_empirical_heal_retain_ratio)
         if strip_averaged_cohealer
@@ -1157,21 +1466,48 @@ def solve_duo_healwork(
                     t += sk.cooldown_s + 0.5
         return out
 
-    p1 = action_log_to_plan(kit_h1, duo_tl, _default_seed(kit_h1, seed_h1_actions), partner_trust=1.0, status="duo_seed")
-    p2 = action_log_to_plan(kit_h2, duo_tl, _default_seed(kit_h2, seed_h2_actions), partner_trust=1.0, status="duo_seed")
-    # Stage 1: Fast coarse hardening (2 phases, single worst roll) -> Stage 2: Exact full-phase & all-roll certification (`n_phases`)
+    # Build hardest-first priority anchors (mitigation puzzle order: deadly checks & burst clusters first!)
+    anc_actors = tuple(who for who, ex in (("h1", seed_h1_actions), ("h2", seed_h2_actions)) if ex is None)
+    anc_h1, anc_h2, locked_anchors = (
+        build_priority_anchor_seed(kit_h1, kit_h2, duo_tl, damage_roll=damage_roll, allowed_actors=anc_actors)
+        if anc_actors
+        else ([], [], [])
+    )
+
+    def _merge_seed(base: list[dict[str, Any]], anchors_in: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        # Keep priority anchors at their exact timestamps; gently shift routine lucid/assize seeds if within 2.5s
+        merged = list(anchors_in)
+        for b in base:
+            t_b = float(b["cast_at_s"])
+            if any(abs(t_b - m["cast_at_s"]) < 2.5 for m in merged):
+                for shift in (2.6, -2.6, 5.2, -5.2):
+                    cand = round(max(1.0, t_b + shift), 2)
+                    if cand < duo_tl.duration_s - 2.0 and all(abs(cand - m["cast_at_s"]) >= 2.5 for m in merged):
+                        t_b = cand
+                        break
+            merged.append({**b, "cast_at_s": t_b})
+        merged.sort(key=lambda x: x["cast_at_s"])
+        return merged
+
+    s1 = _merge_seed(_default_seed(kit_h1, seed_h1_actions), anc_h1 if seed_h1_actions is None else [])
+    s2 = _merge_seed(_default_seed(kit_h2, seed_h2_actions), anc_h2 if seed_h2_actions is None else [])
+    p1 = action_log_to_plan(kit_h1, duo_tl, s1, partner_trust=1.0, status="duo_seed")
+    p2 = action_log_to_plan(kit_h2, duo_tl, s2, partner_trust=1.0, status="duo_seed")
+    # Stage 1: Fast coarse hardening (2 phases, single worst roll) with priority-anchor CD protection
     coarse_phases = min(2, n_phases)
     h1_plan, h2_plan, hrep, r_coarse = harden_duo_to_100pct(
         kit_h1, kit_h2, duo_tl, p1, p2,
         damage_roll=damage_roll, n_phases=coarse_phases, max_repairs=max_repairs,
         min_hp_margin_ratio=min_hp_margin_ratio, all_rolls=False,
+        locked_anchors=locked_anchors,
     )
     repairs = r_coarse
     if n_phases > coarse_phases or bool(duo_tl.hp_trigger_mechanics):
         h1_plan, h2_plan, hrep, r_fine = harden_duo_to_100pct(
             kit_h1, kit_h2, duo_tl, h1_plan, h2_plan,
-            damage_roll=damage_roll, n_phases=n_phases, max_repairs=max(20, max_repairs - r_coarse),
+            damage_roll=damage_roll, n_phases=n_phases, max_repairs=max(24, max_repairs - r_coarse),
             min_hp_margin_ratio=min_hp_margin_ratio, all_rolls=True,
+            locked_anchors=locked_anchors,
         )
         repairs += r_fine
     if hrep.survival_rate_pct < 100.0:

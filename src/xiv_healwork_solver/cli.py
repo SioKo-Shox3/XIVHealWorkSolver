@@ -81,8 +81,8 @@ def optimize(
     simulate_trials: int = typer.Option(2000, "--sim-trials", help="Local Monte Carlo trials (0 to skip)"),
 ) -> None:
     """Solve an optimal mitigation & healing timeline for a skill kit and encounter."""
-    kit = PlayerKit.from_yaml(kit_path).with_gear_overrides(ilvl=ilvl)
     timeline = EncounterTimeline.from_yaml(timeline_path)
+    kit = PlayerKit.from_yaml(kit_path).with_gear_overrides(ilvl=ilvl, timeline=timeline)
     plan = solve_mitigation_plan(kit, timeline, preset=preset, partner_trust_override=partner_trust)
     _print_plan_table(plan)
 
@@ -290,8 +290,8 @@ def audit_sheet(
     out: Optional[Path] = typer.Option(None, "--out", "-o", help="Optional output Markdown audit report path"),
 ) -> None:
     """Audit a generated healwork sheet for 100% survival, legality, and realism vs real FFLogs clears."""
-    kit = PlayerKit.from_yaml(kit_path).with_gear_overrides(ilvl=ilvl)
     timeline = EncounterTimeline.from_yaml(timeline_path)
+    kit = PlayerKit.from_yaml(kit_path).with_gear_overrides(ilvl=ilvl, timeline=timeline)
     raw = json.loads(plan_path.read_text(encoding="utf-8"))
     plan = OptimizationPlan.model_validate(raw["verified_plan"] if "verified_plan" in raw else raw)
 
@@ -328,9 +328,9 @@ def solve_with_partner(
     from xiv_healwork_solver.sim.partner_import import parse_partner_sheet, solve_with_partner_sheet
     from xiv_healwork_solver.sim.safety import action_log_to_plan
 
-    my_kit = PlayerKit.from_yaml(kit_path).with_gear_overrides(ilvl=ilvl)
-    p_kit = PlayerKit.from_yaml(partner_kit_path).with_gear_overrides(ilvl=ilvl)
     tl = EncounterTimeline.from_yaml(timeline_path)
+    my_kit = PlayerKit.from_yaml(kit_path).with_gear_overrides(ilvl=ilvl, timeline=tl)
+    p_kit = PlayerKit.from_yaml(partner_kit_path).with_gear_overrides(ilvl=ilvl, timeline=tl)
     p_actions = parse_partner_sheet(partner_sheet_path, p_kit)
     plan, rep, duo_tl, stats = solve_with_partner_sheet(
         my_kit, p_kit, tl, p_actions, min_hp_margin_ratio=min_hp_margin
@@ -369,9 +369,9 @@ def solve_duo(
     """Mode B: Jointly co-optimize H1 + H2 healworks for 100% survival and maximum combined Expected DPS."""
     from xiv_healwork_solver.sim.duo import export_duo_csv, export_duo_markdown, solve_duo_healwork
 
-    h1_kit = PlayerKit.from_yaml(h1_kit_path).with_gear_overrides(ilvl=ilvl)
-    h2_kit = PlayerKit.from_yaml(h2_kit_path).with_gear_overrides(ilvl=ilvl)
     tl = EncounterTimeline.from_yaml(timeline_path)
+    h1_kit = PlayerKit.from_yaml(h1_kit_path).with_gear_overrides(ilvl=ilvl, timeline=tl)
+    h2_kit = PlayerKit.from_yaml(h2_kit_path).with_gear_overrides(ilvl=ilvl, timeline=tl)
     p1, p2, rep, duo_tl, stats = solve_duo_healwork(
         h1_kit, h2_kit, tl, min_hp_margin_ratio=min_hp_margin
     )

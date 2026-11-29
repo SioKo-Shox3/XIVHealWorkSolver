@@ -457,6 +457,7 @@ class PlayerKit(BaseModel):
         self,
         *,
         ilvl: int | None = None,
+        timeline: "EncounterTimeline | None" = None,
         gcd_s: float | None = None,
         piety: int | None = None,
         tenacity: int | None = None,
@@ -464,22 +465,38 @@ class PlayerKit(BaseModel):
         max_hp_party: float | None = None,
         max_hp_tank: float | None = None,
     ) -> "PlayerKit":
-        """Return a deep copy with runtime gear / iLvl progression applied cleanly.
+        """Return a deep copy with runtime gear / iLvl progression and encounter iLvl-sync applied cleanly.
 
-        When `ilvl` is specified, scales Max HP and `heal_scale_multiplier` smoothly relative to
-        `reference_ilvl` (e.g. Week-1 crafted i770 -> Mid-tier i780 -> BiS i790). Explicit
-        `max_hp_party`, `max_hp_tank`, or `heal_scale` arguments always override the iLvl-derived values.
+        When `timeline` carries `ilvl_sync` (e.g. Ultimate sync caps) or FFLogs-observed `observed_max_hp_*`:
+        - Any requested `ilvl` above `timeline.ilvl_sync` is automatically clamped to `timeline.ilvl_sync`.
+        - When `observed_max_hp_party` / `observed_max_hp_tank` are present from real logs and no manual HP
+          override is given, real observed Max HP is used as the authoritative baseline instead of hand estimates.
         """
         kit_copy = self.model_copy(deep=True)
-        if ilvl is not None:
-            if ilvl < 1 or ilvl > 2000:
-                raise ValueError(f"ilvl must be within [1, 2000], got {ilvl}")
+        eff_ilvl = ilvl
+        if timeline is not None and timeline.ilvl_sync is not None:
+            base_ilvl = eff_ilvl if eff_ilvl is not None else (kit_copy.gear_stats.item_level or kit_copy.reference_ilvl)
+            eff_ilvl = min(base_ilvl, timeline.ilvl_sync)
+
+        # Anchor to real FFLogs-observed Max HP when available on the encounter timeline
+        if timeline is not None and max_hp_party is None and timeline.observed_max_hp_party is not None:
+            kit_copy.max_hp_party = float(timeline.observed_max_hp_party)
+            if timeline.ilvl_sync is not None and kit_copy.gear_stats.item_level is None:
+                kit_copy.reference_ilvl = timeline.ilvl_sync
+        if timeline is not None and max_hp_tank is None and timeline.observed_max_hp_tank is not None:
+            kit_copy.max_hp_tank = float(timeline.observed_max_hp_tank)
+            if timeline.ilvl_sync is not None and kit_copy.gear_stats.item_level is None:
+                kit_copy.reference_ilvl = timeline.ilvl_sync
+
+        if eff_ilvl is not None:
+            if eff_ilvl < 1 or eff_ilvl > 2000:
+                raise ValueError(f"ilvl must be within [1, 2000], got {eff_ilvl}")
             # Scale relative to current item_level (if already scaled) or reference_ilvl so repeated calls are idempotent!
             prev_ilvl = kit_copy.gear_stats.item_level if kit_copy.gear_stats.item_level is not None else kit_copy.reference_ilvl
-            delta_tiers = max(-10.0, min(10.0, (float(ilvl) - float(prev_ilvl)) / 10.0))
+            delta_tiers = max(-10.0, min(10.0, (float(eff_ilvl) - float(prev_ilvl)) / 10.0))
             hp_factor = max(0.5, (1.0 + kit_copy.ilvl_hp_per_10) ** delta_tiers)
             heal_factor = max(0.5, (1.0 + kit_copy.ilvl_heal_per_10) ** delta_tiers)
-            kit_copy.gear_stats.item_level = ilvl
+            kit_copy.gear_stats.item_level = eff_ilvl
             kit_copy.max_hp_party = round(kit_copy.max_hp_party * hp_factor, 0)
             kit_copy.max_hp_tank = round(kit_copy.max_hp_tank * hp_factor, 0)
             kit_copy.gear_stats.heal_scale_multiplier = round(
@@ -688,6 +705,22 @@ class EncounterTimeline(BaseModel):
     encounter_name: str
     zone_name: str | None = None
     duration_s: float = Field(gt=0.0)
+    ilvl_sync: int | None = Field(
+        default=None,
+        ge=1,
+        le=2000,
+        description="Optional encounter item-level sync cap (e.g. 790 for Dancing Mad Ultimate, 735 for FRU)",
+    )
+    observed_max_hp_party: float | None = Field(
+        default=None,
+        gt=0.0,
+        description="Real lowest non-tank Max HP observed directly from FFLogs targetResources",
+    )
+    observed_max_hp_tank: float | None = Field(
+        default=None,
+        gt=0.0,
+        description="Real lowest tank Max HP observed directly from FFLogs targetResources",
+    )
     events: list[DamageEvent]
     movement_windows: list[MovementWindow] = Field(default_factory=list)
     downtime_windows: list[DowntimeWindow] = Field(default_factory=list)

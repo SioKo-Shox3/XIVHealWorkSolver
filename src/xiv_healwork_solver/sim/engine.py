@@ -566,10 +566,10 @@ class CombatEngine:
                 for db in self.special_debuffs:
                     if not db.cleared and db.kind == "full_heal_doom" and db.target_channel == ch:
                         db.cleared = True
-            if after_ratio > before_ratio + 1e-6:
+            if after_ratio > before_ratio + 1e-6 or after_ratio >= 0.999:
                 crossed_channels.append((ch, before_ratio, after_ratio))  # type: ignore[arg-type]
 
-        # Pass 2: evaluate HP-threshold-triggered damage mechanics for channels that genuinely crossed upward
+        # Pass 2: evaluate HP-threshold-triggered damage mechanics
         if not self.died and self.hp_triggers and crossed_channels:
             for ch, before_r, _after_r in crossed_channels:  # type: ignore[misc]
                 for tr_state in self.hp_triggers:
@@ -577,12 +577,13 @@ class CombatEngine:
                     if sp.id in self._active_trigger_ids or self.died:
                         continue
                     ratio_now = self.hp[ch] / self.max_hp[ch]
+                    crossed = (before_r < sp.trigger_hp_ratio - 1e-4) or sp.must_trigger_before_end
                     if (
                         tr_state.triggers_remaining > 0
                         and sp.watch_channel == ch
                         and sp.start_s - EPS <= self.t <= sp.end_s + EPS
                         and self.t >= tr_state.next_allowed_t - EPS
-                        and before_r < sp.trigger_hp_ratio - 1e-4
+                        and crossed
                         and ratio_now >= sp.trigger_hp_ratio - 1e-4
                     ):
                         tr_state.triggers_remaining -= 1
@@ -957,6 +958,39 @@ class CombatEngine:
             if self.tank_passive_self_heal_per_tick > 0:
                 self._apply_heal("mt", self.tank_passive_self_heal_per_tick)
                 self._apply_heal("st", self.tank_passive_self_heal_per_tick)
+            # Re-evaluate must_trigger_before_end HP triggers on server ticks in case channel is already at 100% HP
+            # when the window opens or trigger cooldown expires (e.g. Dancing Mad Accretion)
+            if not self.died and self.hp_triggers:
+                for tr_state in self.hp_triggers:
+                    sp = tr_state.spec
+                    if not sp.must_trigger_before_end or sp.id in self._active_trigger_ids or self.died:
+                        continue
+                    ch = sp.watch_channel
+                    if (
+                        tr_state.triggers_remaining > 0
+                        and sp.start_s - EPS <= self.t <= sp.end_s + EPS
+                        and self.t >= tr_state.next_allowed_t - EPS
+                        and (self.hp[ch] / self.max_hp[ch]) >= sp.trigger_hp_ratio - 1e-4
+                    ):
+                        tr_state.triggers_remaining -= 1
+                        tr_state.next_allowed_t = self.t + sp.trigger_cooldown_s
+                        self.stats["hp_triggers_fired"] += 1.0
+                        self._active_trigger_ids.add(sp.id)
+                        try:
+                            blast_channels = (
+                                ("party", "mt", "st")
+                                if sp.blast_target_scope == "party"
+                                else (("mt", "st") if sp.blast_target_scope == "both_tanks" else (sp.blast_target_scope,))
+                            )
+                            for bch in blast_channels:
+                                b_raw = (
+                                    sp.blast_raw_damage * self.kit.tank_raidwide_damage_ratio
+                                    if (sp.blast_target_scope == "party" and bch in ("mt", "st"))
+                                    else sp.blast_raw_damage
+                                )
+                                self._apply_damage_to_channel(bch, b_raw, sp.blast_damage_type)
+                        finally:
+                            self._active_trigger_ids.discard(sp.id)
             # Active 3s DoT bleed ticks (strictly strictly after application & bounded by ticks_remaining)
             for d in self.active_dots:
                 if (
@@ -1007,13 +1041,16 @@ class CombatEngine:
             tr_state: _HpTriggerState = item.payload
             if tr_state.spec.must_trigger_before_end and tr_state.triggers_remaining > 0:
                 ch = tr_state.spec.watch_channel
+                # Smooth recovery gradient so multi-GCD top-offs toward an HP trigger show strict deficit reduction!
+                need_hp = max(1.0, tr_state.spec.trigger_hp_ratio * self.max_hp[ch] - self.hp[ch])
+                rem_def = (tr_state.triggers_remaining - 1) * self.max_hp[ch] + need_hp
                 self.hp[ch] = 0.0
                 if not self.died:
                     self.died = True
                     self.first_death_time_s = round(self.t, 3)
                     self.first_death_channel = f"{ch}(hp_trigger_expired)"
                     self.stats["survived"] = 0.0
-                self.max_deficit_hp = max(self.max_deficit_hp, self.max_hp[ch])
+                self.max_deficit_hp = max(self.max_deficit_hp, rem_def)
 
         elif item.kind == "raise":
             raise_cost = self.kit.gear_stats.raise_mp_cost

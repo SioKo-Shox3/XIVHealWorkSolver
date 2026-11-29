@@ -26,6 +26,12 @@ from xiv_healwork_solver.models import (
 
 HEALER_SPECS = {"WhiteMage", "Scholar", "Astrologian", "Sage"}
 TANK_SPECS = {"Paladin", "Warrior", "DarkKnight", "Gunbreaker"}
+KNOWN_ILVL_SYNC_BY_ENCOUNTER: dict[int, int] = {
+    1085: 790,  # Dancing Mad (Ultimate) — Patch 7.5 iLvl 790 sync
+    1079: 735,  # Futures Rewritten (Ultimate) — Patch 7.1 iLvl 735 sync
+    1077: 635,  # The Omega Protocol (Ultimate)
+    1076: 605,  # Dragonsong's Reprise (Ultimate)
+}
 
 
 def load_known_party_skills(path: str | Path) -> dict[int, dict[str, Any]]:
@@ -152,6 +158,20 @@ def build_curated_encounter_timeline(
         abilities_by_id=abilities0,
         min_raw_damage=35_000.0,
     )
+    # Extract real observed Max HP ONLY from verified clear logs (`kill == True`) so prog/wipe gear never pollutes baseline HP!
+    if encounter_id in KNOWN_ILVL_SYNC_BY_ENCOUNTER:
+        timeline.ilvl_sync = KNOWN_ILVL_SYNC_BY_ENCOUNTER[encounter_id]
+    if bool(f0.get("kill")):
+        try:
+            obs_hp = c.get_fight_observed_max_hp(
+                top.report_code, top.fight_id, float(f0["startTime"]), float(f0["endTime"]), actors0
+            )
+            if "party" in obs_hp:
+                timeline.observed_max_hp_party = obs_hp["party"]
+            if "tank" in obs_hp:
+                timeline.observed_max_hp_tank = obs_hp["tank"]
+        except Exception:
+            pass
     # Extract true untargetable phase transitions (downtimes) & full-heal HP trigger mechanics from canonical clear
     try:
         dmg_done0 = c.get_fight_events(

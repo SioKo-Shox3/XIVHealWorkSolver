@@ -290,3 +290,63 @@ class FFLogsClient:
         """
         res = self.query(q, {"code": report_code, "fightIDs": [fight_id], "dataType": data_type})
         return (res["reportData"]["report"].get("table") or {}).get("data") or {}
+
+    def get_fight_observed_max_hp(
+        self,
+        report_code: str,
+        fight_id: int,
+        start_time: float,
+        end_time: float,
+        actors_by_id: dict[int, dict[str, Any]],
+    ) -> dict[str, float]:
+        """Fetch real observed player Max HP directly from FFLogs `targetResources.maxHitPoints`.
+
+        Returns {"party": min_nontank_max_hp, "tank": min_tank_max_hp} (when observed).
+        """
+        q = """
+        query ($code: String!, $fid: Int!, $st: Float!, $en: Float!) {
+          reportData {
+            report(code: $code) {
+              events(
+                fightIDs: [$fid]
+                startTime: $st
+                endTime: $en
+                dataType: DamageTaken
+                hostilityType: Friendlies
+                includeResources: true
+                limit: 150
+              ) {
+                data
+              }
+            }
+          }
+        }
+        """
+        res = self.query(q, {"code": report_code, "fid": fight_id, "st": start_time, "en": end_time})
+        events = ((res.get("reportData") or {}).get("report") or {}).get("events", {}).get("data") or []
+        hp_by_actor: dict[int, float] = {}
+        for ev in events:
+            tid = ev.get("targetID")
+            mhp = (ev.get("targetResources") or {}).get("maxHitPoints")
+            if tid is not None and mhp and float(mhp) > 10_000.0:
+                aid = int(tid)
+                hp_by_actor[aid] = max(hp_by_actor.get(aid, 0.0), float(mhp))
+
+        tank_subs = {"paladin", "warrior", "darkknight", "gunbreaker"}
+        nontank_hps: list[float] = []
+        tank_hps: list[float] = []
+        for aid, mhp in hp_by_actor.items():
+            actor = actors_by_id.get(aid, {})
+            if actor.get("type") != "Player":
+                continue
+            sub = str(actor.get("subType", "")).lower()
+            if sub in tank_subs:
+                tank_hps.append(mhp)
+            elif sub:
+                nontank_hps.append(mhp)
+        out: dict[str, float] = {}
+        if nontank_hps:
+            out["party"] = min(nontank_hps)
+        if tank_hps:
+            out["tank"] = min(tank_hps)
+        return out

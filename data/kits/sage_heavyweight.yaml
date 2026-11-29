@@ -1,15 +1,15 @@
 # Lv.100 Sage (賢者) skill kit for AAC Heavyweight Savage (fully data-driven & editable)
 label: "Sage Lv.100 (2.40s GCD, PIE 500, 1 Raise Reserve)"
 role: healer
-reference_ilvl: 780
+reference_ilvl: 790
 gcd_s: 2.40
 base_weave_slots_per_gcd: 1
 burst_interval_s: 120.0
 burst_duration_s: 20.0
 burst_offset_s: 5.0
 burst_weave_slots_per_gcd: 1
-max_hp_party: 180000
-max_hp_tank: 280000
+max_hp_party: 204500
+max_hp_tank: 325000
 tank_raidwide_damage_ratio: 0.62
 on_attack_heal_target: mt           # Kardia passive tank heal on every Dosis III!
 on_attack_heal_value: 9500.0

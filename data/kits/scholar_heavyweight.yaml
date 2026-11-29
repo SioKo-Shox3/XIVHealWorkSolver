@@ -2,14 +2,15 @@
 # Tune gcd_s, gear_stats.piety, max_hp_party / max_hp_tank, and planned_raise_reserve to match your exact gear!
 label: "Scholar Lv.100 (2.40s GCD, PIE 800, 1 Raise Reserve)"
 role: healer
+reference_ilvl: 790
 gcd_s: 2.40
 base_weave_slots_per_gcd: 1
 burst_interval_s: 120.0
 burst_duration_s: 20.0
 burst_offset_s: 5.0
 burst_weave_slots_per_gcd: 1
-max_hp_party: 180000
-max_hp_tank: 280000
+max_hp_party: 204500
+max_hp_tank: 325000
 tank_raidwide_damage_ratio: 0.62
 pet_auto_heal_per_3s_tick: 11500    # Fairy Embrace (~180p every 3s onto lowest-HP ally)
 filler_gcd_potency: 310.0           # Broil IV expected potency per attack GCD
@@ -53,7 +54,7 @@ skills:
     weave_cost: 1
     target_scope: party
     mitigation_all: 0.10
-    heal_hot_total: 24000
+    heal_hot_total: 42500
     resource_costs:
       aetherflow: 1
     lead_time_s: 2.0
@@ -92,8 +93,8 @@ skills:
     is_gcd: false
     weave_cost: 1
     target_scope: party
-    shield_value: 15000            # Independent shield (stacks with Concitation/Deployment!)
-    heal_instant: 15000
+    shield_value: 21000            # Independent shield (stacks with Concitation/Deployment!)
+    heal_instant: 21000
     lead_time_s: 2.5
     dps_cost: 0.05
 
@@ -105,7 +106,7 @@ skills:
     is_gcd: false
     weave_cost: 1
     target_scope: party
-    heal_hot_total: 36000
+    heal_hot_total: 42500
     lead_time_s: 1.0
     dps_cost: 0.03
 
@@ -117,7 +118,7 @@ skills:
     is_gcd: false
     weave_cost: 1
     target_scope: party
-    heal_instant: 16000
+    heal_instant: 24000
     lead_time_s: 0.5
     dps_cost: 0.03
 
@@ -129,7 +130,7 @@ skills:
     is_gcd: false
     weave_cost: 1
     target_scope: party
-    heal_instant: 21000
+    heal_instant: 33500
     resource_costs:
       aetherflow: 1
     lead_time_s: 0.5
@@ -143,7 +144,7 @@ skills:
     is_gcd: false
     weave_cost: 1
     target_scope: single_ally
-    delayed_heal_value: 44000       # Reactive heal triggering at <50% HP or on 45s expiry
+    delayed_heal_value: 60000       # Reactive heal triggering at <50% HP or on 45s expiry
     delayed_heal_trigger_ratio: 0.50
     resource_costs:
       aetherflow: 1
@@ -158,7 +159,7 @@ skills:
     is_gcd: false
     weave_cost: 1
     target_scope: single_ally
-    shield_value: 22000            # Effective +10% tank MaxHP buffer
+    shield_value: 32500            # Effective +10% tank MaxHP buffer
     lead_time_s: 2.0
     dps_cost: 0.03
 
@@ -170,8 +171,8 @@ skills:
     is_gcd: false
     weave_cost: 1
     target_scope: party
-    heal_hot_total: 32000
-    shield_value: 18000
+    heal_hot_total: 60000
+    shield_value: 22000
     lead_time_s: 2.0
     dps_cost: 0.06
 
@@ -184,7 +185,7 @@ skills:
     is_gcd: true
     weave_cost: 1
     target_scope: party
-    shield_value: 36000            # Recitation + Adlo -> Deploy huge party barrier
+    shield_value: 74000            # Recitation + Adlo -> Deploy huge party barrier (i790 log-calibrated conservative)
     shield_stack_group: gcd_barrier
     resource_costs:
       mp: 1000
@@ -201,9 +202,9 @@ skills:
     is_gcd: true
     weave_cost: 0
     target_scope: party
-    shield_value: 19000
+    shield_value: 31000
     shield_stack_group: gcd_barrier
-    heal_instant: 10000
+    heal_instant: 20500
     resource_costs:
       mp: 900
     lead_time_s: 3.0
